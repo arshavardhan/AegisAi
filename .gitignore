@@ -1,12 +1,33 @@
-@"
-.venv/
-venv/
+.venv*/
+venv*/
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
 .pytest_cache/
 *.egg-info/
+dist/
+build/
 .env
 *.db
 *.sqlite
 .vscode/
-"@ | Set-Content .gitignore
+.idea/
+
+# Environment files other than the template
+.env.*
+!.env.example
+
+# Coverage
+.coverage
+htmlcov/
+
+# Model artifacts: built, not versioned
+/models/
+
+# Copy of the package made for the Hugging Face Space
+/hf_space/aegis/
+
+/backup-*.zip
+
+# Public data downloaded by the benchmarks
+/benchmarks/data/

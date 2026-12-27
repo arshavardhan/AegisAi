@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from aegis.core.exceptions import PredictionError
 from aegis.core.report import PredictionReport
@@ -76,11 +77,65 @@ class PredictionPipeline:
         self.wrapper.validate()
 
         self._fitted = False
+        self._feature_names: list[Any] | None = None
 
     @property
     def is_fitted(self) -> bool:
         """Return whether AegisAI reference components are fitted."""
         return self._fitted
+
+    @property
+    def feature_names(self) -> list[Any] | None:
+        """Return the expected feature names in order, or None if unknown."""
+        # getattr: artifacts saved before 0.2.0 lack this attribute.
+        names = getattr(self, "_feature_names", None)
+        return names if names is not None else self._model_feature_names()
+
+    def _model_feature_names(self) -> list[Any] | None:
+        """Return the column names the model itself was trained on."""
+        try:
+            names = [
+                name.item() if isinstance(name, np.generic) else name
+                for name in self.wrapper.model.feature_names_in_
+            ]
+        except (AttributeError, TypeError):
+            return None
+        # LightGBM invents these names when trained without any.
+        if names == [f"Column_{i}" for i in range(len(names))]:
+            return None
+        return names
+
+    def _align_features(self, X: Any) -> Any:
+        """Put named features in training order.
+
+        Raises:
+            PredictionError:
+                If a feature is missing or the feature count is wrong.
+        """
+        names = self.feature_names
+        if names is None:
+            return X
+
+        if isinstance(X, pd.DataFrame):
+            missing = [name for name in names if name not in X.columns]
+            if missing:
+                raise PredictionError(
+                    f"Input is missing features: {missing}."
+                )
+            return X if list(X.columns) == names else X[names]
+
+        # A model trained on named columns may select them by name.
+        if self._model_feature_names() is None or not isinstance(
+            X, (list, tuple, np.ndarray)
+        ):
+            return X
+        frame = pd.DataFrame(X)
+        if frame.shape[1] != len(names):
+            raise PredictionError(
+                f"Expected {len(names)} features, got {frame.shape[1]}."
+            )
+        frame.columns = names
+        return frame
 
     def fit(self, X_train: Any) -> "PredictionPipeline":
         """
@@ -97,14 +152,30 @@ class PredictionPipeline:
             The fitted prediction pipeline.
         """
         try:
-            X = np.asarray(X_train)
+            names = (
+                list(X_train.columns)
+                if isinstance(X_train, pd.DataFrame)
+                else None
+            )
+            model_names = self._model_feature_names()
+            if (
+                names is not None
+                and model_names is not None
+                and set(model_names) <= set(names)
+            ):
+                names = model_names
+            self._feature_names = names
+
+            X_train = self._align_features(X_train)
+            features = self.wrapper.transform_features(X_train)
+            X = np.asarray(features)
 
             if X.size == 0:
                 raise PredictionError(
                     "Reference training data cannot be empty."
                 )
 
-            self.ood.fit(X_train)
+            self.ood.fit(features)
 
         except PredictionError:
             raise
@@ -146,6 +217,8 @@ class PredictionPipeline:
         self._require_fitted()
 
         try:
+            X = self._align_features(X)
+
             predictions = self._validate_predictions(
                 self.wrapper.predict(X)
             )
@@ -155,9 +228,9 @@ class PredictionPipeline:
                 expected_samples=len(predictions),
             )
 
-            confidence_values = np.asarray(
-                self.confidence.compute(probabilities),
-                dtype=np.float64,
+            confidence_values = self._prediction_confidence(
+                predictions,
+                probabilities,
             )
 
             uncertainty_values = np.asarray(
@@ -165,13 +238,15 @@ class PredictionPipeline:
                 dtype=np.float64,
             )
 
+            features = self.wrapper.transform_features(X)
+
             raw_ood_scores = np.asarray(
-                self.ood.score(X),
+                self.ood.score(features),
                 dtype=np.float64,
             )
 
             ood_flags = np.asarray(
-                self.ood.predict(X),
+                self.ood.predict(features),
                 dtype=bool,
             )
 
@@ -346,7 +421,35 @@ class PredictionPipeline:
                 "Each probability row must sum to 1."
             )
 
-        return values
+        # Remove float32 rounding so that later checks see exact rows.
+        return values / row_sums[:, np.newaxis]
+
+    def _prediction_confidence(
+        self,
+        predictions: np.ndarray,
+        probabilities: np.ndarray,
+    ) -> np.ndarray:
+        """Return the probability assigned to the class actually predicted.
+
+        This usually equals the highest probability. It differs when
+        calibration moves the most likely class, or when the model decides
+        by something other than the highest probability. Reporting the
+        maximum there would attach another class's probability to the
+        prediction.
+        """
+        confidence = np.array(
+            self.confidence.compute(probabilities), dtype=np.float64
+        )
+        labels = self.wrapper.class_labels()
+        if labels is None or len(labels) != probabilities.shape[1]:
+            return confidence
+
+        column = {label: idx for idx, label in enumerate(labels.tolist())}
+        for row, label in enumerate(predictions.tolist()):
+            idx = column.get(label)
+            if idx is not None:
+                confidence[row] = probabilities[row, idx]
+        return confidence
 
     @staticmethod
     def _validate_metric_lengths(

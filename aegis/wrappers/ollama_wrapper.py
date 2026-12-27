@@ -18,7 +18,6 @@ Requires:
 
 from __future__ import annotations
 
-from typing import Any
 
 import numpy as np
 
@@ -40,6 +39,8 @@ class OllamaWrapper(BaseModelWrapper):
     Wrapper for Ollama chat models.
     """
 
+    supports_reliability_pipeline = False
+
     @property
     def framework(self) -> str:
         return "ollama"
@@ -48,6 +49,7 @@ class OllamaWrapper(BaseModelWrapper):
         self,
         model: str,
         host: str = "http://localhost:11434",
+        timeout: float = 120.0,
     ) -> None:
         if Client is None:
             raise ImportError(
@@ -55,7 +57,7 @@ class OllamaWrapper(BaseModelWrapper):
                 "Install with: pip install ollama"
             )
 
-        self.client = Client(host=host)
+        self.client = Client(host=host, timeout=timeout)
 
         super().__init__(model)
 
@@ -68,60 +70,34 @@ class OllamaWrapper(BaseModelWrapper):
                 "Ollama model must be specified as a string."
             )
 
+    def _complete(self, prompt: str) -> str:
+        """Send one prompt and return the generated text."""
+        return self.chat([{"role": "user", "content": str(prompt)}])
+
     def predict(
         self,
         X: ModelInput,
     ) -> np.ndarray:
         """
-        Generate text using the Ollama chat API.
-
-        Args:
-            X:
-                Prompt string.
-
-        Returns:
-            NumPy array containing generated text.
+        Generate text for a prompt or for each of several prompts.
         """
-        try:
-            prompt = str(X)
-
-            response = self.client.chat(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": prompt,
-                    }
-                ],
-            )
-
-            text = response["message"]["content"]
-
-            return np.asarray([text])
-
-        except Exception as exc:
-            raise PredictionError(
-                f"Ollama generation failed: {exc}"
-            ) from exc
+        prompts = X if isinstance(X, (list, tuple, np.ndarray)) else [X]
+        return np.asarray([self._complete(prompt) for prompt in prompts])
 
     def predict_proba(
         self,
         X: ModelInput,
     ) -> ProbabilityVector:
         """
-        Ollama currently does not expose token probabilities.
+        Not available: a generated answer has no class distribution.
 
-        Placeholder implementation.
-
-        Future versions will support:
-
-        - logprobs
-        - uncertainty estimation
-        - sampling variance
+        Raises:
+            ModelCompatibilityError: Always.
         """
-        prediction = self.predict(X)
-
-        return np.asarray([[1.0]])
+        raise ModelCompatibilityError(
+            "OllamaWrapper cannot provide class probabilities. "
+            "Ollama chat responses carry no class probabilities."
+        )
 
     def generate(
         self,
@@ -130,7 +106,7 @@ class OllamaWrapper(BaseModelWrapper):
         """
         Convenience method returning plain text.
         """
-        return self.predict(prompt)[0]
+        return self._complete(prompt)
 
     def chat(
         self,

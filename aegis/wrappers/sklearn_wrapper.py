@@ -57,7 +57,7 @@ class SklearnWrapper(BaseModelWrapper):
                 "fit",
                 None,
             )
-        ):
+        ) and not hasattr(self.model, "classes_"):
             raise ModelCompatibilityError(
                 "The supplied object does not appear to be a "
                 "valid scikit-learn estimator."
@@ -167,6 +167,7 @@ class SklearnWrapper(BaseModelWrapper):
                 f"{exc}"
             ) from exc
 
+        probabilities = self.apply_calibration(probabilities)
         self._validate_probabilities(probabilities)
 
         return probabilities
@@ -285,6 +286,46 @@ class SklearnWrapper(BaseModelWrapper):
                 "Probability output class count does not "
                 "match the estimator classes_."
             )
+
+    def transform_features(
+        self,
+        X: ModelInput,
+    ) -> Any:
+        """Transform features using pipeline transformers when applicable.
+
+        If the wrapped model is a scikit-learn Pipeline with preprocessing
+        steps preceding the final estimator, this method passes X through
+        the intermediate steps to produce transformed numeric features.
+
+        Args:
+            X:
+                Input samples.
+
+        Returns:
+            Transformed features as a dense NumPy array or original X if
+            no intermediate transformation applies.
+
+        Raises:
+            PredictionError:
+                If a preprocessing step fails.
+        """
+        from sklearn.pipeline import Pipeline
+        import scipy.sparse as sp
+
+        if isinstance(self.model, Pipeline) and len(self.model.steps) > 1:
+            try:
+                transformed = self.model[:-1].transform(X)
+                if sp.issparse(transformed):
+                    return transformed.toarray()
+                return transformed
+            except Exception as exc:
+                # Falling back to raw input would score OOD on features the
+                # detector was never fitted on.
+                raise PredictionError(
+                    f"Feature preprocessing failed: {exc}"
+                ) from exc
+
+        return X
 
     def __repr__(self) -> str:
         """Return a developer-friendly representation."""

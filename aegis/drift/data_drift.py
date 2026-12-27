@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 from scipy.stats import ks_2samp
 
+from aegis.core.exceptions import ValidationError
 from aegis.drift.base import BaseDriftDetector
 
 
@@ -22,124 +23,86 @@ class DataDriftDetector(BaseDriftDetector):
     """
     Detect numerical data drift using the KS test.
 
-    The detector compares each feature independently and returns
-    the worst (minimum) p-value across all features.
-
-    Lower p-values indicate stronger evidence of drift.
+    Each feature is tested independently. The dataset score is one minus
+    the smallest p-value after a Bonferroni correction, so the false-alarm
+    rate stays near ``threshold`` however many features are tested.
     """
 
-    def fit(
-        self,
-        reference_data: Any,
-    ) -> "DataDriftDetector":
-        """
-        Store the reference dataset.
+    @staticmethod
+    def _to_matrix(data: Any) -> np.ndarray:
+        try:
+            values = np.asarray(data, dtype=np.float64)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError(
+                "Drift data must be numeric."
+            ) from exc
+        if values.ndim == 1:
+            values = values.reshape(-1, 1)
+        if values.ndim != 2 or values.shape[0] == 0 or values.shape[1] == 0:
+            raise ValidationError(
+                "Drift data must have shape (n_samples, n_features)."
+            )
+        if not np.all(np.isfinite(values)):
+            raise ValidationError(
+                "Drift data cannot contain NaN or infinite values."
+            )
+        return values
 
-        Args:
-            reference_data:
-                Training dataset.
-
-        Returns:
-            Self.
-        """
-        reference = np.asarray(reference_data)
-
-        if reference.ndim == 1:
-            reference = reference.reshape(-1, 1)
-
-        self.reference_data = reference
-
+    def fit(self, reference_data: Any) -> "DataDriftDetector":
+        """Store the reference dataset."""
+        self.reference_data = self._to_matrix(reference_data)
         return self
 
-    def score(
-        self,
-        current_data: Any,
-    ) -> float:
+    def _p_values(self, current_data: Any) -> np.ndarray:
+        if self.reference_data is None:
+            raise ValidationError("Detector must be fitted first.")
+        current = self._to_matrix(current_data)
+        n_features = self.reference_data.shape[1]
+        if current.shape[1] != n_features:
+            raise ValidationError(
+                f"Feature count mismatch: expected {n_features}, "
+                f"got {current.shape[1]}."
+            )
+        return np.array(
+            [
+                ks_2samp(self.reference_data[:, i], current[:, i]).pvalue
+                for i in range(n_features)
+            ],
+            dtype=np.float64,
+        )
+
+    @staticmethod
+    def _score_from(p_values: np.ndarray) -> float:
+        corrected = min(1.0, float(p_values.min()) * len(p_values))
+        return float(np.clip(1.0 - corrected, 0.0, 1.0))
+
+    def score(self, current_data: Any) -> float:
         """
         Compute the drift score.
 
         Returns:
-            Drift score in [0,1].
-
-            Higher score = more drift.
+            One minus the corrected p-value, in [0, 1].
+            Higher means stronger evidence of drift.
         """
-        if not self.is_fitted:
-            raise RuntimeError(
-                "Detector must be fitted first."
-            )
+        return self._score_from(self._p_values(current_data))
 
-        current = np.asarray(current_data)
+    def feature_scores(self, current_data: Any) -> dict[int, float]:
+        """Return the uncorrected score (1 - p) of every feature."""
+        return self._feature_scores_from(self._p_values(current_data))
 
-        if current.ndim == 1:
-            current = current.reshape(-1, 1)
+    @staticmethod
+    def _feature_scores_from(p_values: np.ndarray) -> dict[int, float]:
+        return {
+            i: float(np.clip(1.0 - p, 0.0, 1.0))
+            for i, p in enumerate(p_values)
+        }
 
-        p_values = []
-
-        for feature in range(self.reference_data.shape[1]):
-            _, p_value = ks_2samp(
-                self.reference_data[:, feature],
-                current[:, feature],
-            )
-
-            p_values.append(p_value)
-
-        min_p = float(min(p_values))
-
-        # Convert p-value into drift score.
-        drift_score = 1.0 - min_p
-
-        return float(
-            np.clip(drift_score, 0.0, 1.0)
-        )
-
-    def feature_scores(
-        self,
-        current_data: Any,
-    ) -> dict[int, float]:
-        """
-        Compute drift score for every feature individually.
-
-        Returns:
-            Mapping:
-                feature_index -> drift_score
-        """
-        if not self.is_fitted:
-            raise RuntimeError(
-                "Detector must be fitted first."
-            )
-
-        current = np.asarray(current_data)
-
-        if current.ndim == 1:
-            current = current.reshape(-1, 1)
-
-        scores = {}
-
-        for feature in range(self.reference_data.shape[1]):
-            _, p = ks_2samp(
-                self.reference_data[:, feature],
-                current[:, feature],
-            )
-
-            scores[feature] = float(
-                np.clip(1.0 - p, 0.0, 1.0)
-            )
-
-        return scores
-
-    def summary(
-        self,
-        current_data: Any,
-    ) -> dict[str, Any]:
-        """
-        Return a drift summary.
-        """
-        score = self.score(current_data)
-
+    def summary(self, current_data: Any) -> dict[str, Any]:
+        """Return a drift summary."""
+        p_values = self._p_values(current_data)
+        score = self._score_from(p_values)
         return {
             "drift_score": score,
-            "drift_detected": score > self.threshold,
-            "feature_scores": self.feature_scores(
-                current_data
-            ),
+            "drift_detected": self.is_drift(score),
+            "feature_scores": self._feature_scores_from(p_values),
         }

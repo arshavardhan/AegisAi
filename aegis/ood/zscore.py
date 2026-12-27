@@ -30,13 +30,23 @@ class ZScoreOODDetector(BaseOODDetector):
     reliability pipeline.
     """
 
-    def __init__(self, threshold: float | None = None) -> None:
+    def __init__(
+        self,
+        threshold: float | None = None,
+        reference_flag_rate: float | None = None,
+    ) -> None:
         """Initialize the detector.
 
         Args:
             threshold:
                 Z-score threshold used for the OOD decision.
                 If omitted, the configured default is used.
+            reference_flag_rate:
+                Optional share of reference samples, in (0, 1), allowed to
+                exceed the threshold. When set, ``fit`` derives the threshold
+                from the reference data instead. Use it for models with many
+                features: the maximum of many Z-scores exceeds a fixed
+                threshold of 3 for a growing share of perfectly normal rows.
 
         Raises:
             OODDetectionError:
@@ -64,6 +74,17 @@ class ZScoreOODDetector(BaseOODDetector):
             raise OODDetectionError(
                 "OOD threshold must be greater than zero."
             )
+
+        if reference_flag_rate is not None:
+            if threshold is not None:
+                raise OODDetectionError(
+                    "Set either threshold or reference_flag_rate, not both."
+                )
+            if not 0.0 < reference_flag_rate < 1.0:
+                raise OODDetectionError(
+                    "reference_flag_rate must be within (0, 1)."
+                )
+        self.reference_flag_rate = reference_flag_rate
 
         self._mean: np.ndarray | None = None
         self._std: np.ndarray | None = None
@@ -122,11 +143,24 @@ class ZScoreOODDetector(BaseOODDetector):
         # distance from the reference distribution. A scale of 1.0
         # prevents division by zero while keeping such features
         # neutral rather than creating artificially large scores.
-        std = np.where(std == 0.0, 1.0, std)
+        # The tolerance also covers constant columns whose computed standard
+        # deviation is a rounding error rather than exactly zero.
+        negligible = std <= 1e-12 * np.maximum(np.abs(mean), 1.0)
+        std = np.where(negligible, 1.0, std)
 
         self._mean = mean
         self._std = std
         self._n_features = values.shape[1]
+
+        if self.reference_flag_rate is not None:
+            self.threshold = max(
+                float(
+                    np.quantile(
+                        self.score(values), 1.0 - self.reference_flag_rate
+                    )
+                ),
+                1e-9,
+            )
 
         return self
 

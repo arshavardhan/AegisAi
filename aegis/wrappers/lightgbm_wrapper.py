@@ -6,7 +6,6 @@ BaseModelWrapper interface.
 
 Supported:
     - LGBMClassifier
-    - LGBMRegressor
 """
 
 from __future__ import annotations
@@ -16,10 +15,9 @@ from typing import Any
 import numpy as np
 
 try:
-    from lightgbm import LGBMClassifier, LGBMRegressor
+    from lightgbm import LGBMClassifier
 except ImportError:
     LGBMClassifier = None
-    LGBMRegressor = None
 
 from aegis.core.exceptions import (
     ModelCompatibilityError,
@@ -52,23 +50,19 @@ class LightGBMWrapper(BaseModelWrapper):
         """
         Validate the wrapped model.
         """
-        valid_types = (
-            LGBMClassifier,
-            LGBMRegressor,
-        )
-
-        if not isinstance(self.model, valid_types):
+        if not isinstance(self.model, LGBMClassifier):
             raise ModelCompatibilityError(
-                "Expected an LGBMClassifier or "
-                "LGBMRegressor."
+                "Expected an LGBMClassifier. Regressors have no class "
+                "probabilities, so AegisAI cannot score them."
             )
+        super().validate()
 
     def predict(
         self,
         X: ModelInput,
     ) -> np.ndarray:
         """
-        Predict labels or regression values.
+        Predict class labels.
         """
         try:
             predictions = self.model.predict(X)
@@ -94,16 +88,29 @@ class LightGBMWrapper(BaseModelWrapper):
 
         try:
             probabilities = self.model.predict_proba(X)
-
-            return np.asarray(
+            probs = np.asarray(
                 probabilities,
                 dtype=np.float64,
             )
+            return self.apply_calibration(probs)
 
         except Exception as exc:
             raise PredictionError(
                 f"Probability prediction failed: {exc}"
             ) from exc
+
+    def classes(self) -> np.ndarray:
+        """Return the estimator's class labels."""
+        if not hasattr(self.model, "classes_"):
+            raise ModelCompatibilityError(
+                "LightGBM model does not expose classes_."
+            )
+        classes = np.asarray(self.model.classes_)
+        if len(classes) < 2:
+            raise ModelCompatibilityError(
+                "At least two classes are required."
+            )
+        return classes
 
     @property
     def booster(self):

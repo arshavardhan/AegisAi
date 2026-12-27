@@ -1,0 +1,35 @@
+x-service: &service
+  image: aegis-cloud
+  env_file: .env
+  environment:
+    AEGIS_EMBEDDED_WORKER: "false"
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  web:
+    <<: *service
+    build:
+      context: .
+      args:
+        EXTRAS: cloud
+    command: ["python", "-m", "aegis.cloud"]
+    ports:
+      # Local only. Put a TLS-terminating reverse proxy in front to publish it.
+      - "127.0.0.1:8000:8000"
+
+  # Trains models, watches for drift and sends alerts. Start more with
+  #   docker compose -f docker-compose.cloud.yml up --scale worker=3
+  worker:
+    <<: *service
+    depends_on:
+      - web
+    command: ["python", "-m", "aegis.cloud.worker"]
+    healthcheck:
+      disable: true

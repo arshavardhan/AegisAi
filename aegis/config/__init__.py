@@ -9,7 +9,7 @@ configuration values. Instead, import them from this package.
 """
 
 from .settings import FrameworkSettings, settings
-from .constants import *
+from .constants import *  # noqa: F403
 
 __all__ = [
     "FrameworkSettings",

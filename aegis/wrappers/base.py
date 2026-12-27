@@ -34,6 +34,10 @@ class BaseModelWrapper(ABC):
             The underlying model instance.
     """
 
+    #: False for wrappers whose model exposes no class probabilities and
+    #: therefore cannot be scored by the classification pipeline.
+    supports_reliability_pipeline: bool = True
+
     def __init__(self, model: Any) -> None:
         if model is None:
             raise ModelCompatibilityError(
@@ -41,11 +45,94 @@ class BaseModelWrapper(ABC):
             )
 
         self._model = model
+        self._calibrator: Any | None = None
 
     @property
     def model(self) -> Any:
         """Return the wrapped model instance."""
         return self._model
+
+    @property
+    def is_calibrated(self) -> bool:
+        """Return whether probability calibration is active."""
+        return self._calibrator is not None and getattr(self._calibrator, "is_fitted", False)
+
+    def class_labels(self) -> np.ndarray | None:
+        """Return the label of each probability column, or None if unknown."""
+        classes = getattr(self, "classes", None)
+        if not callable(classes):
+            return None
+        try:
+            labels = np.asarray(classes())
+        except ModelCompatibilityError:
+            return None
+        return labels if labels.ndim == 1 else None
+
+    def _labels_from_indices(
+        self,
+        indices: np.ndarray,
+        n_classes: int,
+    ) -> np.ndarray:
+        """Convert predicted column indices into class labels."""
+        labels = self.class_labels()
+        if labels is None:
+            return indices
+        if len(labels) != n_classes:
+            raise ModelCompatibilityError(
+                f"Model returned {n_classes} classes but "
+                f"{len(labels)} class labels are configured."
+            )
+        return labels[indices]
+
+    @property
+    def calibrator(self) -> Any | None:
+        """Return the active ProbabilityCalibrator instance."""
+        return self._calibrator
+
+    def calibrate(
+        self,
+        X_val: ModelInput,
+        y_val: Any,
+        method: str = "sigmoid",
+    ) -> "BaseModelWrapper":
+        """Calibrate model prediction probabilities using validation data.
+
+        Args:
+            X_val:
+                Validation feature samples.
+            y_val:
+                True validation labels.
+            method:
+                Calibration algorithm: 'sigmoid' (Platt scaling) or 'isotonic'.
+
+        Returns:
+            The current wrapper instance with calibration active.
+        """
+        from aegis.calibration.calibrator import ProbabilityCalibrator
+
+        raw_probs = self.raw_predict_proba(X_val)
+        calibrator = ProbabilityCalibrator(method=method)  # type: ignore[arg-type]
+        calibrator.fit(raw_probs, y_val, classes=self.class_labels())
+        self._calibrator = calibrator
+        return self
+
+    def raw_predict_proba(self, X: ModelInput) -> np.ndarray:
+        """Get uncalibrated raw model probabilities."""
+        current_calibrator = self._calibrator
+        try:
+            self._calibrator = None
+            return np.asarray(self.predict_proba(X), dtype=np.float64)
+        finally:
+            self._calibrator = current_calibrator
+
+    def apply_calibration(
+        self,
+        probabilities: np.ndarray,
+    ) -> np.ndarray:
+        """Apply probability calibration if active, otherwise return probabilities unchanged."""
+        if self._calibrator is not None and getattr(self._calibrator, "is_fitted", False):
+            return self._calibrator.transform(probabilities)
+        return probabilities
 
     @property
     @abstractmethod
@@ -184,6 +271,25 @@ class BaseModelWrapper(ABC):
                 "predict_proba() for the current "
                 "classification reliability pipeline."
             )
+
+    def transform_features(
+        self,
+        X: ModelInput,
+    ) -> Any:
+        """Extract or transform features for reliability components.
+
+        By default, returns the input features unchanged. Subclasses
+        can override this if the model includes internal preprocessing
+        (such as a scikit-learn Pipeline).
+
+        Args:
+            X:
+                Input samples.
+
+        Returns:
+            Features transformed for downstream components such as OOD.
+        """
+        return X
 
     def __repr__(self) -> str:
         """Return a developer-friendly representation."""

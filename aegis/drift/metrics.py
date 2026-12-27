@@ -17,6 +17,8 @@ from __future__ import annotations
 import numpy as np
 from scipy.stats import entropy, wasserstein_distance
 
+from aegis.core.exceptions import ValidationError
+
 
 # -----------------------------
 # Utility helpers
@@ -29,6 +31,16 @@ def _normalize(p: np.ndarray) -> np.ndarray:
     p = np.asarray(p, dtype=np.float64)
     p = np.clip(p, 1e-12, None)
     return p / np.sum(p)
+
+
+def _finite_sample(values: np.ndarray) -> np.ndarray:
+    """Validate a one-dimensional numeric sample."""
+    sample = np.asarray(values, dtype=np.float64).ravel()
+    if sample.size == 0 or not np.all(np.isfinite(sample)):
+        raise ValidationError(
+            "Samples must be non-empty and contain only finite values."
+        )
+    return sample
 
 
 # -----------------------------
@@ -61,18 +73,19 @@ def jensen_shannon_divergence(
     q: np.ndarray,
 ) -> float:
     """
-    Compute Jensen-Shannon divergence (symmetric KL).
+    Compute Jensen-Shannon divergence (symmetric KL), in bits.
 
     Returns:
-        Value in [0, 1] approximately
+        Value in [0, 1]
     """
+
     p = _normalize(p)
     q = _normalize(q)
 
     m = 0.5 * (p + q)
 
     return float(
-        0.5 * entropy(p, m) + 0.5 * entropy(q, m)
+        0.5 * entropy(p, m, base=2) + 0.5 * entropy(q, m, base=2)
     )
 
 
@@ -104,20 +117,26 @@ def psi(
 
     Commonly used in credit risk and production ML monitoring.
     """
-    expected = np.asarray(expected, dtype=np.float64)
-    actual = np.asarray(actual, dtype=np.float64)
+    expected = _finite_sample(expected)
+    actual = _finite_sample(actual)
+    if bins < 2:
+        raise ValidationError("PSI requires at least two bins.")
 
-    breakpoints = np.linspace(0, 1, bins + 1)
-
-    expected_counts, _ = np.histogram(
-        expected, bins=breakpoints
+    # Bin edges are quantiles of the reference sample. The outer bins are
+    # open-ended so that values outside the reference range still count.
+    edges = np.unique(np.quantile(expected, np.linspace(0, 1, bins + 1)[1:-1]))
+    n_bins = len(edges) + 1
+    # side="left" puts a value equal to an edge below it, so a constant
+    # reference still separates "same or lower" from "higher".
+    expected_counts = np.bincount(
+        np.searchsorted(edges, expected, side="left"), minlength=n_bins
     )
-    actual_counts, _ = np.histogram(
-        actual, bins=breakpoints
+    actual_counts = np.bincount(
+        np.searchsorted(edges, actual, side="left"), minlength=n_bins
     )
 
-    expected_dist = expected_counts / np.sum(expected_counts)
-    actual_dist = actual_counts / np.sum(actual_counts)
+    expected_dist = expected_counts / len(expected)
+    actual_dist = actual_counts / len(actual)
 
     expected_dist = np.clip(expected_dist, 1e-6, None)
     actual_dist = np.clip(actual_dist, 1e-6, None)
@@ -137,12 +156,25 @@ def psi(
 def drift_summary(
     reference: np.ndarray,
     current: np.ndarray,
+    bins: int = 10,
 ) -> dict[str, float]:
     """
-    Compute multiple drift metrics at once.
+    Compute multiple drift metrics between two raw samples.
+
+    The samples may have different sizes. KL and Jensen-Shannon compare
+    histograms over a shared set of bins.
     """
+    reference = _finite_sample(reference)
+    current = _finite_sample(current)
+    edges = np.histogram_bin_edges(
+        np.concatenate([reference, current]), bins=bins
+    )
+    ref_hist, _ = np.histogram(reference, bins=edges)
+    cur_hist, _ = np.histogram(current, bins=edges)
+
     return {
-        "kl_divergence": kl_divergence(reference, current),
-        "js_divergence": jensen_shannon_divergence(reference, current),
+        "kl_divergence": kl_divergence(ref_hist, cur_hist),
+        "js_divergence": jensen_shannon_divergence(ref_hist, cur_hist),
         "wasserstein": wasserstein(reference, current),
+        "psi": psi(reference, current, bins=bins),
     }

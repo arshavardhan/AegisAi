@@ -10,7 +10,6 @@ All OOD detectors must inherit from BaseOODDetector.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any
 
 import numpy as np
 
@@ -124,6 +123,9 @@ class BaseOODDetector(ABC):
                 If the input cannot be converted to a valid
                 feature matrix.
         """
+        if hasattr(X, "toarray"):  # SciPy sparse matrix
+            X = X.toarray()
+
         try:
             values = np.asarray(X, dtype=np.float64)
         except (TypeError, ValueError) as exc:

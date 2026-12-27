@@ -1,0 +1,24 @@
+services:
+  aegis-service:
+    build:
+      context: .
+    ports:
+      # Local only. Put a TLS-terminating reverse proxy in front to publish it.
+      - "127.0.0.1:8000:8000"
+    environment:
+      AEGIS_MODEL_PATH: /models/production_model.aegis
+      AEGIS_MODEL_DIR: /models
+      # Set these in a .env file (see .env.example).
+      AEGIS_API_KEY: ${AEGIS_API_KEY:?set AEGIS_API_KEY in .env}
+      AEGIS_ADMIN_KEY: ${AEGIS_ADMIN_KEY:-}
+      AEGIS_ARTIFACT_KEY: ${AEGIS_ARTIFACT_KEY:-}
+    volumes:
+      - ./models:/models:ro
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

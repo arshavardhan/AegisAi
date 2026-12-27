@@ -9,6 +9,8 @@ from aegis.core.exceptions import (
     ModelCompatibilityError,
     PredictionError,
 )
+from aegis.ood.zscore import ZScoreOODDetector
+from aegis.scoring.trust import TrustScorer
 
 
 def build_classifier():
@@ -124,3 +126,65 @@ def test_repr_contains_model_information():
     assert "AegisModel" in representation
     assert "LogisticRegression" in representation
     assert "scikit-learn" in representation
+
+
+def test_custom_ood_and_trust_scorer_passed_to_pipeline():
+    classifier, _ = build_classifier()
+    custom_ood = ZScoreOODDetector(threshold=4.5)
+    custom_trust = TrustScorer()
+
+    model = AegisModel(
+        classifier,
+        ood_detector=custom_ood,
+        trust_scorer=custom_trust,
+    )
+
+    assert model.pipeline.ood is custom_ood
+    assert model.pipeline.trust is custom_trust
+
+
+def test_duck_typed_classifier_support():
+    class CustomDuckTypedModel:
+        def __init__(self):
+            self.classes_ = np.array([0, 1])
+
+        def fit(self, X, y=None):
+            return self
+
+        def predict(self, X):
+            return np.zeros(len(X), dtype=int)
+
+        def predict_proba(self, X):
+            n = len(X)
+            probs = np.zeros((n, 2))
+            probs[:, 0] = 0.8
+            probs[:, 1] = 0.2
+            return probs
+
+    custom = CustomDuckTypedModel()
+    aegis = AegisModel(custom)
+    assert aegis.wrapper is not None
+    X = np.random.randn(20, 3)
+    aegis.fit(X)
+    assert aegis.is_fitted is True
+
+    report = aegis.predict(X[:1])
+    assert report.prediction == 0
+    assert np.isclose(report.confidence, 0.8)
+
+
+def test_aegis_model_calibrate():
+    classifier, X = build_classifier()
+    X_train = X[:60]
+    X_val = X[60:]
+    y_val = classifier.predict(X_val)
+
+    model = AegisModel(classifier).fit(X_train)
+    assert model.is_calibrated is False
+
+    result = model.calibrate(X_val, y_val, method="sigmoid")
+    assert result is model
+    assert model.is_calibrated is True
+
+    report = model.predict(X_val[:1])
+    assert 0.0 <= report.confidence <= 1.0

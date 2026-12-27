@@ -26,7 +26,8 @@ class PredictionReport(BaseModel):
             The underlying model prediction.
 
         confidence:
-            Maximum predicted class probability in [0, 1].
+            Probability of the predicted class in [0, 1], after
+            calibration when it is active.
 
         uncertainty:
             Normalized predictive entropy in [0, 1].
@@ -73,7 +74,7 @@ class PredictionReport(BaseModel):
         ge=0.0,
         le=1.0,
         description=(
-            "Maximum predicted class probability."
+            "Probability of the predicted class."
         ),
     )
 

@@ -4,8 +4,10 @@ Concept drift detector.
 Concept drift occurs when the relationship between inputs and outputs
 changes over time, even if the input distribution itself remains stable.
 
-This implementation monitors prediction distribution drift using the
-Kolmogorov-Smirnov (KS) test.
+This implementation monitors drift in the distribution of numeric model
+outputs (for example predicted probabilities) using the Kolmogorov-Smirnov
+(KS) test. It is a proxy: without ground-truth labels it cannot prove that
+the input/output relationship itself has changed.
 
 Future versions may include:
     - DDM (Drift Detection Method)
@@ -22,6 +24,7 @@ from typing import Any
 import numpy as np
 from scipy.stats import ks_2samp
 
+from aegis.core.exceptions import ValidationError
 from aegis.drift.base import BaseDriftDetector
 
 
@@ -66,7 +69,7 @@ class ConceptDriftDetector(BaseDriftDetector):
             Drift score in [0, 1].
         """
         if not self.is_fitted:
-            raise RuntimeError(
+            raise ValidationError(
                 "Detector must be fitted first."
             )
 
@@ -97,7 +100,7 @@ class ConceptDriftDetector(BaseDriftDetector):
 
         return {
             "drift_score": score,
-            "drift_detected": score > self.threshold,
+            "drift_detected": self.is_drift(score),
             "reference_samples": len(self.reference_data),
             "current_samples": len(
                 np.asarray(current_predictions).flatten()

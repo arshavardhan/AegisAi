@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AegisAI</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header id="bar" hidden>
+    <a class="brand" href="#start">AegisAI</a>
+    <nav id="nav" aria-label="Main"></nav>
+    <button id="sign-out" class="quiet" type="button">Sign out</button>
+  </header>
+  <main id="main" tabindex="-1"><p class="muted">Loading</p></main>
+  <div id="notice" role="status" aria-live="polite"></div>
+  <noscript>AegisAI needs JavaScript.</noscript>
+  <script src="/static/vendor/supabase-js-2.121.0.js"></script>
+  <script src="/static/app.js" type="module"></script>
+</body>
+</html>

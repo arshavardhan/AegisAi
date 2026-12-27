@@ -41,6 +41,8 @@ class OpenAIWrapper(BaseModelWrapper):
     Wrapper for OpenAI chat models.
     """
 
+    supports_reliability_pipeline = False
+
     @property
     def framework(self) -> str:
         return "openai"
@@ -49,6 +51,7 @@ class OpenAIWrapper(BaseModelWrapper):
         self,
         model: str,
         api_key: str,
+        timeout: float = 30.0,
     ) -> None:
         if OpenAI is None:
             raise ImportError(
@@ -61,7 +64,7 @@ class OpenAIWrapper(BaseModelWrapper):
                 "An OpenAI API key is required."
             )
 
-        self.client = OpenAI(api_key=api_key)
+        self.client = OpenAI(api_key=api_key, timeout=timeout)
 
         super().__init__(model)
 
@@ -76,58 +79,34 @@ class OpenAIWrapper(BaseModelWrapper):
                 "Model name must be a string."
             )
 
+    def _complete(self, prompt: str) -> str:
+        """Send one prompt and return the generated text."""
+        return self.chat([{"role": "user", "content": str(prompt)}])
+
     def predict(
         self,
         X: ModelInput,
     ) -> np.ndarray:
         """
-        Generate a response for the supplied prompt.
-
-        Args:
-            X:
-                Prompt string.
-
-        Returns:
-            NumPy array containing generated text.
+        Generate a response for a prompt or for each of several prompts.
         """
-        try:
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": str(X),
-                    }
-                ],
-            )
-
-            text = response.choices[0].message.content
-
-            return np.asarray([text])
-
-        except Exception as exc:
-            raise PredictionError(
-                f"OpenAI request failed: {exc}"
-            ) from exc
+        prompts = X if isinstance(X, (list, tuple, np.ndarray)) else [X]
+        return np.asarray([self._complete(prompt) for prompt in prompts])
 
     def predict_proba(
         self,
         X: ModelInput,
     ) -> ProbabilityVector:
         """
-        Placeholder probability output.
+        Not available: a generated answer has no class distribution.
 
-        Current OpenAI APIs do not consistently expose
-        probability distributions across all models.
-
-        Future versions will support:
-            - logprobs
-            - token confidence
-            - uncertainty estimation
+        Raises:
+            ModelCompatibilityError: Always.
         """
-        _ = X
-
-        return np.asarray([[1.0]])
+        raise ModelCompatibilityError(
+            "OpenAIWrapper cannot provide class probabilities. "
+            "AegisAI does not read token log-probabilities yet."
+        )
 
     def generate(
         self,
@@ -136,7 +115,7 @@ class OpenAIWrapper(BaseModelWrapper):
         """
         Generate text from a prompt.
         """
-        return self.predict(prompt)[0]
+        return self._complete(prompt)
 
     def chat(
         self,
@@ -158,7 +137,7 @@ class OpenAIWrapper(BaseModelWrapper):
                 messages=messages,
             )
 
-            return response.choices[0].message.content
+            return response.choices[0].message.content or ""
 
         except Exception as exc:
             raise PredictionError(

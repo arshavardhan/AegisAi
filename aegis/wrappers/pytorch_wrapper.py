@@ -33,7 +33,11 @@ class PyTorchWrapper(BaseModelWrapper):
     def framework(self) -> str:
         return "pytorch"
 
-    def __init__(self, model: Any) -> None:
+    def __init__(
+        self,
+        model: Any,
+        classes: Any | None = None,
+    ) -> None:
         if torch is None:
             raise ImportError(
                 "PyTorch is not installed. "
@@ -42,14 +46,17 @@ class PyTorchWrapper(BaseModelWrapper):
 
         super().__init__(model)
         self.validate()
+        self._classes = classes
+        self._n_classes = 2
 
-        self.model.eval()
+        if hasattr(self.model, "eval") and callable(self.model.eval):
+            self.model.eval()
 
     def validate(self) -> None:
         """
         Validate the wrapped model.
         """
-        if not isinstance(self.model, torch.nn.Module):
+        if torch is not None and not isinstance(self.model, getattr(torch.nn, "Module", ())):
             raise ModelCompatibilityError(
                 "Expected a torch.nn.Module."
             )
@@ -58,31 +65,61 @@ class PyTorchWrapper(BaseModelWrapper):
         """
         Convert input into a float32 tensor.
         """
-        if isinstance(X, torch.Tensor):
-            return X.float()
+        tensor_cls = getattr(torch, "Tensor", ())
+        if isinstance(tensor_cls, type) and isinstance(X, tensor_cls):
+            tensor = X.float()
+        else:
+            tensor = torch.tensor(
+                np.asarray(X),
+                dtype=torch.float32,
+            )
 
-        return torch.tensor(
-            np.asarray(X),
-            dtype=torch.float32,
-        )
+        # Run on whichever device holds the model.
+        try:
+            device = next(iter(self.model.parameters())).device
+        except (AttributeError, StopIteration, TypeError):
+            return tensor
+        return tensor.to(device)
+
+    def _raw_probabilities(self, X: ModelInput) -> np.ndarray:
+        """Return uncalibrated probabilities, one column per class.
+
+        The model must output logits: either one column per class, or a
+        single logit per sample for binary classification.
+        """
+        x = self._to_tensor(X)
+
+        with torch.no_grad():
+            logits = self.model(x)
+
+        if logits.ndim == 1 or logits.shape[1] == 1:
+            p1 = (
+                torch.sigmoid(logits.reshape(-1))
+                .cpu()
+                .numpy()
+                .astype(np.float64)
+            )
+            probs = np.column_stack((1.0 - p1, p1))
+        else:
+            probs = (
+                torch.softmax(logits, dim=1)
+                .cpu()
+                .numpy()
+                .astype(np.float64)
+            )
+
+        self._n_classes = probs.shape[1]
+        return probs
 
     def predict(self, X: ModelInput) -> np.ndarray:
         """
         Predict class labels.
         """
         try:
-            x = self._to_tensor(X)
-
-            with torch.no_grad():
-                outputs = self.model(x)
-
-            if outputs.ndim == 1:
-                return outputs.cpu().numpy()
-
-            return torch.argmax(
-                outputs,
-                dim=1,
-            ).cpu().numpy()
+            probs = self._raw_probabilities(X)
+            return self._labels_from_indices(
+                np.argmax(probs, axis=1), probs.shape[1]
+            )
 
         except Exception as exc:
             raise PredictionError(
@@ -94,25 +131,23 @@ class PyTorchWrapper(BaseModelWrapper):
         X: ModelInput,
     ) -> ProbabilityVector:
         """
-        Predict class probabilities using softmax.
+        Predict class probabilities from the model's logits.
         """
         try:
-            x = self._to_tensor(X)
-
-            with torch.no_grad():
-                logits = self.model(x)
-
-            probabilities = torch.softmax(
-                logits,
-                dim=1,
-            )
-
-            return probabilities.cpu().numpy()
+            return self.apply_calibration(self._raw_probabilities(X))
 
         except Exception as exc:
             raise PredictionError(
                 f"Probability prediction failed: {exc}"
             ) from exc
+
+    def classes(self) -> np.ndarray:
+        """Return the model's class labels."""
+        if self._classes is not None:
+            return np.asarray(self._classes)
+        if hasattr(self.model, "classes_"):
+            return np.asarray(self.model.classes_)
+        return np.arange(self._n_classes)
 
     def __repr__(self) -> str:
         return (

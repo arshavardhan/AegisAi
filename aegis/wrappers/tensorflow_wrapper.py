@@ -33,7 +33,11 @@ class TensorFlowWrapper(BaseModelWrapper):
     def framework(self) -> str:
         return "tensorflow"
 
-    def __init__(self, model: Any) -> None:
+    def __init__(
+        self,
+        model: Any,
+        classes: Any | None = None,
+    ) -> None:
         if tf is None:
             raise ImportError(
                 "TensorFlow is not installed. "
@@ -42,12 +46,14 @@ class TensorFlowWrapper(BaseModelWrapper):
 
         super().__init__(model)
         self.validate()
+        self._classes = classes
+        self._n_classes = 2
 
     def validate(self) -> None:
         """
         Validate that the wrapped object is a TensorFlow model.
         """
-        if not isinstance(self.model, tf.keras.Model):
+        if tf is not None and not isinstance(self.model, tf.keras.Model):
             raise ModelCompatibilityError(
                 "Expected a tf.keras.Model."
             )
@@ -58,6 +64,21 @@ class TensorFlowWrapper(BaseModelWrapper):
         """
         return np.asarray(X, dtype=np.float32)
 
+    def _raw_probabilities(self, X: ModelInput) -> np.ndarray:
+        """Return uncalibrated probabilities, one column per class."""
+        outputs = np.asarray(
+            self.model.predict(self._to_numpy(X), verbose=0),
+            dtype=np.float64,
+        )
+
+        # Binary sigmoid output: shape (n,) or (n, 1)
+        if outputs.ndim == 1 or (outputs.ndim == 2 and outputs.shape[1] == 1):
+            p1 = outputs.reshape(-1)
+            outputs = np.column_stack((1.0 - p1, p1))
+
+        self._n_classes = outputs.shape[1]
+        return outputs
+
     def predict(
         self,
         X: ModelInput,
@@ -66,19 +87,10 @@ class TensorFlowWrapper(BaseModelWrapper):
         Predict class labels.
         """
         try:
-            x = self._to_numpy(X)
-
-            outputs = self.model.predict(
-                x,
-                verbose=0,
+            probs = self._raw_probabilities(X)
+            return self._labels_from_indices(
+                np.argmax(probs, axis=1), probs.shape[1]
             )
-
-            outputs = np.asarray(outputs)
-
-            if outputs.ndim == 1:
-                return outputs
-
-            return np.argmax(outputs, axis=1)
 
         except Exception as exc:
             raise PredictionError(
@@ -90,36 +102,24 @@ class TensorFlowWrapper(BaseModelWrapper):
         X: ModelInput,
     ) -> ProbabilityVector:
         """
-        Predict class probabilities.
+        Predict class probabilities. The model must end in a softmax or
+        sigmoid activation.
         """
         try:
-            x = self._to_numpy(X)
-
-            outputs = self.model.predict(
-                x,
-                verbose=0,
-            )
-
-            probabilities = np.asarray(
-                outputs,
-                dtype=np.float64,
-            )
-
-            # Binary sigmoid output
-            if probabilities.ndim == 1:
-                probabilities = np.column_stack(
-                    (
-                        1.0 - probabilities,
-                        probabilities,
-                    )
-                )
-
-            return probabilities
+            return self.apply_calibration(self._raw_probabilities(X))
 
         except Exception as exc:
             raise PredictionError(
                 f"Probability prediction failed: {exc}"
             ) from exc
+
+    def classes(self) -> np.ndarray:
+        """Return the model's class labels."""
+        if self._classes is not None:
+            return np.asarray(self._classes)
+        if hasattr(self.model, "classes_"):
+            return np.asarray(self.model.classes_)
+        return np.arange(self._n_classes)
 
     def __repr__(self) -> str:
         return (

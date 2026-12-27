@@ -12,6 +12,8 @@ from typing import Any
 
 import numpy as np
 
+from aegis.core.exceptions import ValidationError
+
 
 class BaseDriftDetector(ABC):
     """
@@ -27,9 +29,12 @@ class BaseDriftDetector(ABC):
 
         Args:
             threshold:
-                Drift threshold.
+                Significance level. Drift is reported when the test's
+                p-value is below this value.
         """
-        self.threshold = threshold
+        if not 0.0 < float(threshold) < 1.0:
+            raise ValidationError("Drift threshold must be within (0, 1).")
+        self.threshold = float(threshold)
         self.reference_data: np.ndarray | None = None
 
     @abstractmethod
@@ -80,7 +85,11 @@ class BaseDriftDetector(ABC):
         Returns:
             True if drift detected.
         """
-        return self.score(current_data) > self.threshold
+        return self.is_drift(self.score(current_data))
+
+    def is_drift(self, score: float) -> bool:
+        """Return whether a drift score (1 - p-value) is significant."""
+        return bool(score > 1.0 - self.threshold)
 
     def reset(self) -> None:
         """

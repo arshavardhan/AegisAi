@@ -55,14 +55,15 @@ class ScoreInputs:
             Higher values indicate greater drift.
 
     Note:
-        Drift is supported by the scoring infrastructure but should
-        only contribute when a real drift measurement is supplied.
+        ``drift=None`` means drift was not measured. Its weight is then
+        shared among the measured signals instead of counting as
+        "no drift".
     """
 
     confidence: float
     uncertainty: float
     ood_risk: float
-    drift: float = 0.0
+    drift: float | None = None
 
 
 class ScoreAggregator:
@@ -114,14 +115,21 @@ class ScoreAggregator:
         confidence = inputs.confidence
         uncertainty_reliability = 1.0 - inputs.uncertainty
         ood_reliability = 1.0 - inputs.ood_risk
-        drift_reliability = 1.0 - inputs.drift
-
         score = (
             self.weights.confidence * confidence
             + self.weights.uncertainty * uncertainty_reliability
             + self.weights.ood * ood_reliability
-            + self.weights.drift * drift_reliability
         )
+
+        if inputs.drift is not None:
+            score += self.weights.drift * (1.0 - inputs.drift)
+        else:
+            measured = 1.0 - self.weights.drift
+            if measured <= 0.0:
+                raise ValidationError(
+                    "Drift is the only weighted signal but was not measured."
+                )
+            score /= measured
 
         if not np.isfinite(score):
             raise ValidationError(
@@ -145,8 +153,9 @@ class ScoreAggregator:
             "confidence": inputs.confidence,
             "uncertainty": inputs.uncertainty,
             "ood_risk": inputs.ood_risk,
-            "drift": inputs.drift,
         }
+        if inputs.drift is not None:
+            values["drift"] = inputs.drift
 
         for name, value in values.items():
             try:

@@ -128,24 +128,25 @@ class TrustScorer:
         if is_ood:
             normalized_ood = 1.0
 
-        normalized_drift = (
-            None
-            if drift_score is None
-            else float(drift_score)
-        )
-
         inputs = ScoreInputs(
             confidence=normalized_confidence,
             uncertainty=normalized_entropy,
             ood_risk=normalized_ood,
-            drift=(
-                0.0
-                if normalized_drift is None
-                else normalized_drift
-            ),
+            drift=None if drift_score is None else float(drift_score),
         )
 
-        return self.evaluate(inputs)
+        result = self.evaluate(inputs)
+
+        # Policy floor: an out-of-distribution input is never approved
+        # automatically, whatever the weights or thresholds are.
+        if is_ood and result.recommendation == Recommendation.AUTO_APPROVE:
+            return TrustResult(
+                trust_score=result.trust_score,
+                risk_level=RiskLevel.MEDIUM,
+                recommendation=Recommendation.HUMAN_REVIEW,
+            )
+
+        return result
 
     def __call__(
         self,

@@ -2,6 +2,8 @@ import numpy as np
 import pytest
 from sklearn.datasets import make_classification
 from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
 from aegis import AegisModel
 from aegis.core.enums import Recommendation, RiskLevel
@@ -69,3 +71,26 @@ def test_ood_feature_mismatch_is_reported():
 
     with pytest.raises(PredictionError, match="features"):
         model.predict(invalid_X)
+
+
+def test_pipeline_with_preprocessor_end_to_end():
+    X, y = make_classification(
+        n_samples=100,
+        n_features=4,
+        random_state=42,
+    )
+    pipeline = Pipeline([
+        ("scaler", StandardScaler()),
+        ("clf", LogisticRegression(random_state=42)),
+    ])
+    pipeline.fit(X, y)
+
+    model = AegisModel(pipeline).fit(X)
+    report = model.predict(X[:1])
+
+    assert 0.0 <= report.confidence <= 1.0
+    assert 0.0 <= report.uncertainty <= 1.0
+    assert 0.0 <= report.ood_score <= 1.0
+    assert 0.0 <= report.trust_score <= 1.0
+    assert report.risk_level in set(RiskLevel)
+    assert report.recommendation in set(Recommendation)

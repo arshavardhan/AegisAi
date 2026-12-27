@@ -6,7 +6,6 @@ BaseModelWrapper interface.
 
 Supported:
     - XGBClassifier
-    - XGBRegressor
 """
 
 from __future__ import annotations
@@ -51,22 +50,19 @@ class XGBoostWrapper(BaseModelWrapper):
         """
         Validate that the wrapped object is an XGBoost estimator.
         """
-        valid_types = (
-            xgb.XGBClassifier,
-            xgb.XGBRegressor,
-        )
-
-        if not isinstance(self.model, valid_types):
+        if not isinstance(self.model, xgb.XGBClassifier):
             raise ModelCompatibilityError(
-                "Expected an XGBClassifier or XGBRegressor."
+                "Expected an XGBClassifier. Regressors have no class "
+                "probabilities, so AegisAI cannot score them."
             )
+        super().validate()
 
     def predict(
         self,
         X: ModelInput,
     ) -> np.ndarray:
         """
-        Predict labels or regression values.
+        Predict class labels.
         """
         try:
             return np.asarray(self.model.predict(X))
@@ -96,16 +92,29 @@ class XGBoostWrapper(BaseModelWrapper):
 
         try:
             probabilities = self.model.predict_proba(X)
-
-            return np.asarray(
+            probs = np.asarray(
                 probabilities,
                 dtype=np.float64,
             )
+            return self.apply_calibration(probs)
 
         except Exception as exc:
             raise PredictionError(
                 f"Probability prediction failed: {exc}"
             ) from exc
+
+    def classes(self) -> np.ndarray:
+        """Return the estimator's class labels."""
+        if not hasattr(self.model, "classes_"):
+            raise ModelCompatibilityError(
+                "XGBoost model does not expose classes_."
+            )
+        classes = np.asarray(self.model.classes_)
+        if len(classes) < 2:
+            raise ModelCompatibilityError(
+                "At least two classes are required."
+            )
+        return classes
 
     @property
     def booster(self):

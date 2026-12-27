@@ -3,6 +3,8 @@ import pytest
 
 from sklearn.datasets import make_classification
 from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
 from aegis.core.exceptions import (
@@ -210,3 +212,24 @@ def test_probability_nan_is_rejected():
         match="NaN",
     ):
         wrapper._validate_probabilities(invalid)
+
+
+def test_sklearn_wrapper_transform_features_default():
+    model, X = build_classifier()
+    wrapper = SklearnWrapper(model)
+    assert wrapper.transform_features(X) is X
+
+
+def test_sklearn_wrapper_transform_features_pipeline():
+    X, y = make_classification(n_samples=50, n_features=4, random_state=42)
+    pipeline = Pipeline([
+        ("scaler", StandardScaler()),
+        ("clf", LogisticRegression(random_state=42)),
+    ])
+    pipeline.fit(X, y)
+
+    wrapper = SklearnWrapper(pipeline)
+    transformed = wrapper.transform_features(X)
+
+    expected = pipeline[:-1].transform(X)
+    np.testing.assert_allclose(transformed, expected)
