@@ -2,11 +2,13 @@
 Build the Hugging Face demo: hf_space_static/index.html.
 
     pip install -e ".[cloud]"
+    git clone --depth 1 https://github.com/ParticleMedia/RAGTruth benchmarks/data/RAGTruth
     python scripts/build_hf_demo.py
 
 The page is the real dashboard. As a static page has no server, the results
 are computed here and recorded in it. Fraud, lending, churn and the orders use
-made-up sample data. The market monitor uses real, freshly downloaded data.
+made-up sample data. The market monitor uses real, freshly downloaded data,
+and the AI monitor the recorded answers of two real language models.
 """
 
 from __future__ import annotations
@@ -27,7 +29,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "benchmarks")]
 
 from real_data import market_days, records  # noqa: E402
+from train_answers import load as load_real_answers  # noqa: E402
 
+from aegis.cloud.answers import (  # noqa: E402
+    AnswerItem,
+    answer_drift,
+    flagged_answer,
+    got_worse,
+    validate_answers,
+)
 from aegis.cloud.filecheck import check_file  # noqa: E402
 from aegis.cloud.monitors import (  # noqa: E402
     PredictionItem,
@@ -69,10 +79,32 @@ def drift(profile: dict[str, Any], bins: list[list[int]]) -> dict[str, Any]:
     return drift_report(profile, counts)
 
 
+def swapped_ai() -> dict[str, Any]:
+    """Watch a real AI that is replaced: GPT-4 for weeks, then Llama 2 for a day."""
+    checked: dict[str, tuple[Counter, int, int]] = {}
+    test = [r for r in load_real_answers() if r["split"] == "test" and r["response"].strip()]
+    for name in ("gpt-4-0613", "llama-2-7b-chat"):
+        items = [
+            AnswerItem(question=r["question"], answer=r["response"], sources=[r["source"]])
+            for r in test if r["model"] == name
+        ]
+        results, bins = validate_answers({"strictness": "balanced"}, items)
+        counts = Counter((field, b) for row in bins for field, b in enumerate(row))
+        checked[name] = counts, len(items), sum(r.decision != "approve" for r in results)
+    (before, n_before, bad_before), (now, n, bad) = checked.values()
+    return {
+        "drift": answer_drift(now, before),
+        "quality": {
+            "total": n, "flagged": bad, "total_before": n_before, "flagged_before": bad_before,
+            "worse": got_worse((n, bad), (n_before, bad_before)),
+        },
+    }
+
+
 def record_results() -> dict[str, Any]:
     now = datetime.now(timezone.utc).isoformat()
     demo: dict[str, Any] = {
-        "samples": {"orders": to_csv(sample("orders"))},
+        "samples": {name: to_csv(sample(name)) for name in ("orders", "answers")},
         "models": [], "scores": {}, "sizes": {}, "monitors": [], "checks": [],
     }
     orders = check_file(sample("orders"))
@@ -140,6 +172,22 @@ def record_results() -> dict[str, Any]:
             "monitor_id": monitor_id, "parent_id": None, "n_reviewed": 0,
             "created_at": now, "trained_at": now, "goal": config["goal"], "new_reviews": 0,
         })
+    chats = [AnswerItem(**{**row, "id": f"chat {i + 1}", "sources": [row["sources"]]}) for i, row in enumerate(sample("answers"))]
+    demo["answers"] = {}
+    for strictness in ("careful", "balanced", "lenient"):
+        results, _ = validate_answers({"strictness": strictness}, chats)
+        demo["answers"][strictness] = {
+            c.answer + c.sources[0]: r.model_dump() for c, r in zip(chats, results, strict=True)
+        }
+        if strictness == "balanced":
+            flagged = [
+                flagged_answer(c, r) for c, r in zip(chats, results, strict=True) if r.decision in ("review", "reject")
+            ]
+    for outcome, subject, details, item in reversed(flagged):
+        add_check("answer", "Sample chatbot", outcome, {"id": subject, **details}, item, None)
+    swap = swapped_ai()
+    add_monitor("swap", "answers", "Real test: GPT-4 replaced by Llama 2", swap["quality"]["total"], swap["quality"]["flagged"], swap["drift"])
+    demo["monitors"][-1]["quality"] = swap["quality"]
     demo["checks"].reverse()  # Newest first, like the server
     return demo
 

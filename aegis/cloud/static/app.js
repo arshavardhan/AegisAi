@@ -194,6 +194,153 @@ function showNewWorkspace() {
   main.classList.add("narrow");
 }
 
+// --- AI answers -------------------------------------------------------------
+
+const ANSWER_PAGES = { answers: "Check answers", watch: "Watch your AI", claims: "Check against the web" };
+
+function answersNav(current) {
+  return el("nav", { className: "sub", "aria-label": "AI answers" }, Object.entries(ANSWER_PAGES).map(([key, label]) => el("a", { href: `#${key}`, "aria-current": key === current ? "page" : null }, label)));
+}
+
+function strictnessField() {
+  return el(
+    "select",
+    { name: "strictness" },
+    el("option", { value: "careful" }, "Careful: more answers go to a person"),
+    el("option", { value: "balanced", selected: true }, "Balanced"),
+    el("option", { value: "lenient" }, "Lenient: only clear problems"),
+  );
+}
+
+const ANSWER_DECISIONS = {
+  approve: ["No problem found", "good"],
+  review: ["A person should check this", "mid"],
+  reject: ["Do not show this answer", "bad"],
+  unchecked: ["Not compared: no sources given", ""],
+};
+
+const SHORT_DECISIONS = { approve: "OK", review: "Check it", reject: "Hold back", unchecked: "No sources" };
+
+function answerResult(result) {
+  const [label, tone] = ANSWER_DECISIONS[result.decision];
+  const doubtful = result.sentences.filter((sentence) => sentence.reasons.length);
+  return el(
+    "article",
+    { className: `result ${tone}` },
+    el("p", { className: "verdict" }, label),
+    result.sentences.length > 0 && el("p", {}, result.sentences.flatMap((sentence) => [sentence.reasons.length ? el("mark", {}, sentence.text) : sentence.text, " "])),
+    result.issues.length + doubtful.length > 0 &&
+      el(
+        "ul",
+        { className: "sources" },
+        result.issues.map((issue) => el("li", {}, issue)),
+        doubtful.map((sentence) => el("li", {}, `“${shorten(sentence.text)}” `, sentence.reasons.join(". "))),
+      ),
+  );
+}
+
+const shorten = (text) => (text.length > 90 ? `${text.slice(0, 88)}…` : text);
+
+function showAnswers() {
+  const question = el("input", { maxlength: 20000 });
+  const answer = el("textarea", { required: true, maxlength: 20000, rows: 4 });
+  const sources = el("textarea", { rows: 6 });
+  const strictness = strictnessField();
+  const results = el("div", { className: "answer", "aria-live": "polite" });
+  const file = el("input", { type: "file", accept: ".csv,.json", required: true });
+  const fileResults = el("div", { className: "answer", "aria-live": "polite" });
+  const example = el("button", { type: "button", className: "quiet", onclick: () => busy(example, "Loading", async () => {
+    const row = (await loadSample("answers"))[6];
+    question.value = row.question;
+    answer.value = row.answer;
+    sources.value = row.sources;
+  }) }, "Fill in an example");
+  const checkRows = async (rows) => {
+    if (!rows.some((row) => row.answer != null)) throw new Error("The file needs a column called “answer”.");
+    fileResults.replaceChildren();
+    const checked = [];
+    for (let i = 0; i < rows.length; i += 200) {
+      const items = rows.slice(i, i + 200).map((row, j) => ({
+        id: `row ${i + j + 1}`,
+        question: String(row.question ?? ""),
+        answer: String(row.answer ?? "") || "-",
+        sources: row.sources == null ? [] : [row.sources].flat().map(String),
+      }));
+      checked.push(...(await api("POST", "/v1/answers/check", { items, strictness: strictness.value })));
+    }
+    fileResults.replaceChildren(...answerTable(checked, rows));
+  };
+  const trySample = el("button", { type: "button", className: "quiet", onclick: () => busy(trySample, "Checking", async () => checkRows(await loadSample("answers"))) }, "Try with 12 sample answers");
+  show(
+    answersNav("answers"),
+    el("h1", {}, "Check answers"),
+    el("p", { className: "muted" }, "Find statements in an AI answer that your own documents do not support."),
+    form(
+      [
+        field("Question", question, "Optional"),
+        field("What the AI answered", answer),
+        field("What it should rely on", sources, "Paste the document, policy or data the AI was given."),
+        field("How strict", strictness),
+      ],
+      "Check answer",
+      "Checking",
+      async () => {
+        const items = [{ question: question.value, answer: answer.value, sources: sources.value.trim() ? [sources.value] : [] }];
+        const [result] = await api("POST", "/v1/answers/check", { items, strictness: strictness.value });
+        results.replaceChildren(answerResult(result));
+      },
+      example,
+    ),
+    results,
+    el("h2", {}, "Check many answers"),
+    form(field("File (CSV or JSON)", file, "With the columns question, answer and sources."), "Check file", "Checking", async () => checkRows(await readRows(file.files[0])), trySample),
+    fileResults,
+    el("h2", {}, "What to expect"),
+    el("p", {}, "875 answers of six real AI models to questions about given texts. People had marked every mistake, and the check had never seen these answers."),
+    table(["Measured with the balanced setting", "#Result"], [["Answers with a mistake", "18%"], ["Wrong answers that were flagged", "76%"], ["Answers sent to a person", "34%"], ["Mistakes among answers that passed", "7%"]]),
+    el("p", { className: "muted" }, "It compares words, numbers and names. So it can doubt a correct answer in very different words, and can miss a yes that should be a no. Long summaries are harder: there it finds 43% of the wrong ones."),
+  );
+}
+
+function answerTable(checked, rows) {
+  const order = { reject: 0, review: 1, unchecked: 2, approve: 3 };
+  const list = checked.map((result, i) => ({ result, row: rows[i] })).sort((a, b) => order[a.result.decision] - order[b.result.decision] || (b.result.risk ?? 0) - (a.result.risk ?? 0));
+  const flagged = checked.filter((result) => ["reject", "review"].includes(result.decision)).length;
+  const why = (result) => [...result.issues, ...result.sentences.flatMap((sentence) => sentence.reasons)].join(". ");
+  const output = list.map(({ result, row }) => ({ question: row.question, answer: row.answer, decision: ANSWER_DECISIONS[result.decision][0], risk: result.risk, reasons: why(result) }));
+  return [
+    el("div", { className: `result ${flagged ? "mid" : "good"}` }, el("p", { className: "verdict" }, `${number(flagged)} of ${number(checked.length)} answers need a look`)),
+    table(["Answer", "Result", "Why"], list.slice(0, 50).map(({ result, row }) => [shorten(String(row.answer ?? "")), SHORT_DECISIONS[result.decision], why(result)])),
+    el("p", {}, el("button", { type: "button", className: "quiet", onclick: () => downloadCsv("checked-answers.csv", output) }, "Download all results")),
+  ];
+}
+
+async function showWatch() {
+  const monitors = (await api("GET", "/v1/monitors")).filter((monitor) => monitor.kind === "answers");
+  const name = el("input", { required: true, maxlength: 80, placeholder: "Support chatbot" });
+  const strictness = strictnessField();
+  show(
+    answersNav("watch"),
+    el("h1", {}, "Watch your AI"),
+    el("p", { className: "muted" }, "Your chatbot sends its answers here. AegisAI checks each one, and tells you when the AI changes or gets worse."),
+    howItWorks([
+      "Your system sends each question, answer and the documents the AI used.",
+      "Answers come back at once as approve, review or reject. Flagged ones wait in Review.",
+      "Every 15 minutes, the last day is compared with the four weeks before. You get an alert when answers get worse or look different.",
+    ]),
+    monitors.length > 0 && table(["AI system", "#Answers in 24 hours", "#Flagged"], monitors.map((item) => [el("a", { href: `#monitors/${item.id}` }, item.name), number(item.total_24h), number(item.flagged_24h)])),
+    el("h2", {}, "Add an AI system"),
+    form([field("Name", name), field("How strict", strictness)], "Start watching", "Creating", async () => {
+      const created = await api("POST", "/v1/monitors", { kind: "answers", name: name.value, strictness: strictness.value });
+      location.hash = `#monitors/${created.id}`;
+      tell("Ready for the first answers.");
+    }),
+    el("h2", {}, "What to expect"),
+    el("p", {}, "Tested by secretly swapping one real AI model for another, with six models and 150 new answers each time. The swap was noticed in 995 of 1,000 tries. When nothing changed, there was 1 false alarm in 200 tries."),
+    el("p", { className: "muted" }, "It needs 100 answers from before the last day, and 100 from the last day."),
+  );
+}
+
 // --- Check claims ----------------------------------------------------------
 
 function claimResult(claim) {
@@ -241,8 +388,9 @@ function showVerify() {
     mode.value = "answer";
   } }, "Fill in an example");
   show(
-    el("h1", {}, USE_CASES.claims.title),
-    el("p", { className: "muted" }, USE_CASES.claims.text),
+    answersNav("claims"),
+    el("h1", {}, "Check against the web"),
+    el("p", { className: "muted" }, "Check what a chatbot or an article says against the web, with sources."),
     howItWorks([
       "Paste one claim, or a whole answer from a chatbot.",
       "AegisAI searches the web for evidence on each claim.",
@@ -291,7 +439,7 @@ async function showMonitors() {
                 "tr",
                 {},
                 el("td", {}, el("a", { href: `#monitors/${item.id}` }, item.name)),
-                el("td", {}, item.kind === "predictions" ? "Predictions" : "Records"),
+                el("td", {}, { predictions: "Predictions", records: "Records", answers: "AI answers" }[item.kind]),
                 el("td", { className: "number" }, number(item.total_24h)),
                 el("td", { className: "number" }, number(item.flagged_24h)),
               ),
@@ -422,7 +570,9 @@ async function showMonitor(id) {
   const total = monitor.hours.reduce((sum, hour) => sum + hour.total, 0);
   const flagged = monitor.hours.reduce((sum, hour) => sum + hour.flagged, 0);
   const item =
-    monitor.kind === "predictions"
+    monitor.kind === "answers"
+      ? { id: "chat-1", question: "When is support open?", answer: "Every day.", sources: ["Support is open Monday to Friday."] }
+      : monitor.kind === "predictions"
       ? { id: "order-1", features: { amount: 120 }, probabilities: [0.1, 0.9] }
       : { id: "order-1", data: { amount: 120 } };
   const remove = confirmButton("Delete monitor", "Delete it and its history?", "Deleting", async () => {
@@ -432,16 +582,17 @@ async function showMonitor(id) {
   });
 
   show(
-    el("p", {}, el("a", { href: model ? modelLink(model) : "#monitors" }, model ? model.name : "All monitors")),
+    el("p", {}, el("a", { href: model ? modelLink(model) : monitor.kind === "answers" ? "#watch" : "#monitors" }, model ? model.name : monitor.kind === "answers" ? "Watch your AI" : "All monitors")),
     el("h1", {}, monitor.name),
     el("p", { className: "muted" }, total ? `${number(total)} checked in the last 24 hours, ${number(flagged)} flagged.` : "Nothing checked in the last 24 hours."),
     total > 0 && hourBars(monitor.hours),
-    monitor.drift && driftReport(monitor.drift),
+    monitor.quality && qualityReport(monitor.quality),
+    monitor.drift && driftReport(monitor.drift, monitor.kind),
     model
       ? null
       : [
           el("h2", {}, "Send data"),
-          el("p", {}, "Use an ", el("a", { href: "#keys" }, "API key"), ". The field names must match your normal data."),
+          el("p", {}, "Use an ", el("a", { href: "#keys" }, "API key"), ". ", monitor.kind === "answers" ? "Send the documents that the AI was given as sources." : "The field names must match your normal data."),
           apiExample(`/v1/monitors/${monitor.id}/${monitor.kind}`, { items: [item] }),
           remove,
         ],
@@ -463,7 +614,28 @@ function hourBars(hours) {
   );
 }
 
-function driftReport(drift) {
+function qualityReport(quality) {
+  if (!quality.total || !quality.total_before) return null;
+  const now = percent(quality.flagged / quality.total);
+  const before = percent(quality.flagged_before / quality.total_before);
+  return el(
+    "section",
+    {},
+    el("h2", {}, "Quality"),
+    el(
+      "div",
+      { className: `result ${quality.worse ? "bad" : "good"}` },
+      el("p", { className: "verdict" }, quality.worse ? "The answers got worse" : "No clear drop in quality"),
+      el("p", {}, `${now} of the answers in the last 24 hours were flagged. In the four weeks before, it was ${before}.`),
+    ),
+  );
+}
+
+function driftReport(drift, kind) {
+  const isAi = kind === "answers";
+  if (drift.waiting_for === "history") {
+    return el("section", {}, el("h2", {}, "Drift"), el("p", {}, `AegisAI is learning what is normal. It needs ${drift.rows_needed} answers that are older than a day, and has ${number(drift.rows)}.`));
+  }
   if (drift.status === "collecting") {
     return el("section", {}, el("h2", {}, "Drift"), el("p", {}, `Drift needs ${drift.rows_needed} rows from the last 24 hours. There are ${number(drift.rows)} so far.`));
   }
@@ -475,8 +647,8 @@ function driftReport(drift) {
     el(
       "div",
       { className: `result ${drifted ? "bad" : "good"}` },
-      el("p", { className: "verdict" }, drifted ? "Your data has changed" : "Your data looks normal"),
-      el("p", {}, drifted ? "At least one field no longer looks like your normal data. Find out why, then create a monitor with new normal data if the change is expected." : `Compared over ${number(drift.rows)} rows.`),
+      el("p", { className: "verdict" }, drifted ? (isAi ? "Your AI behaves differently" : "Your data has changed") : isAi ? "Your AI behaves as usual" : "Your data looks normal"),
+      el("p", {}, drifted && isAi ? "Compare the AI model, its instructions, its documents and the questions with last week. One of them has changed." : drifted ? "At least one field no longer looks like your normal data. Find out why, then create a monitor with new normal data if the change is expected." : `Compared over ${number(drift.rows)} rows.`),
     ),
     el(
       "div",
@@ -484,7 +656,7 @@ function driftReport(drift) {
       el(
         "table",
         {},
-        el("thead", {}, el("tr", {}, el("th", {}, "Field"), el("th", {}, "State"), el("th", { className: "number" }, "Shift (above 0.25 is large)"))),
+        el("thead", {}, el("tr", {}, el("th", {}, isAi ? "What changed" : "Field"), el("th", {}, "State"), el("th", { className: "number" }, "Shift (above 0.25 is large)"))),
         el(
           "tbody",
           {},
@@ -502,6 +674,10 @@ function driftReport(drift) {
 // Each use case has a page of its own. "measured" are results on public data
 // sets; benchmarks/README.md says how they were obtained.
 const USE_CASES = {
+  answers: {
+    title: "AI answers",
+    text: "Catch wrong answers, leaked private data and changes in your chatbot or AI assistant.",
+  },
   files: {
     title: "Data files",
     text: "Find wrong, missing and duplicate values in a file or a live feed.",
@@ -576,10 +752,6 @@ const USE_CASES = {
     riskiest: "Contact these customers first",
     defaults: { name: "Customer churn", target: "status", costly: "left", goal: 80 },
     guess: { target: /churn|exited|left|status/i, costly: /^(1|yes|y|true|left|churned|exited)$/i },
-  },
-  claims: {
-    title: "AI answers",
-    text: "Check what a chatbot or an article says against the web, with sources.",
   },
 };
 
@@ -1034,11 +1206,12 @@ function readable(value) {
   return isTime ? when(value) : String(value);
 }
 
-function itemTable(item) {
-  return el("dl", { className: "item" }, Object.entries(item).map(([name, value]) => el("div", {}, el("dt", {}, name), el("dd", {}, value == null ? "Empty" : readable(value)))));
+function itemTable(item, isText) {
+  return el("dl", { className: isText ? "item wide" : "item" }, Object.entries(item).map(([name, value]) => el("div", {}, el("dt", {}, name), el("dd", {}, value == null ? "Empty" : readable(value)))));
 }
 
 function reasonsOf(check) {
+  if (check.kind === "answer") return check.details.reasons;
   return check.kind === "prediction" ? check.details.reasons : [...(check.details.errors ?? []), ...(check.details.warnings ?? [])];
 }
 
@@ -1060,15 +1233,15 @@ function reviewCase(check) {
     el("p", { className: "subject" }, `${check.monitor}: ${check.subject}`),
     ...(check.kind === "prediction" ? [el("p", {}, `The model says “${prediction}” and is ${percent(check.details.confidence)} sure.`)] : []),
     el("ul", { className: "sources" }, reasonsOf(check).map((reason) => el("li", {}, reason))),
-    check.item ? itemTable(check.item) : "",
+    check.item ? itemTable(check.item, check.kind === "answer") : "",
     agent,
-    el("p", { className: "question" }, check.kind === "prediction" ? "What was the true outcome?" : "Is this a real problem?"),
+    el("p", { className: "question" }, { prediction: "What was the true outcome?", answer: "Is the answer wrong or harmful?" }[check.kind] ?? "Is this a real problem?"),
     el(
       "div",
       { className: "actions" },
       check.kind === "prediction"
         ? check.classes.map((outcome) => decide(String(outcome), { resolution: outcome === prediction ? "fine" : "problem", actual: String(outcome) }))
-        : [decide("Yes, a problem", { resolution: "problem" }), decide("No, it is fine", { resolution: "fine" })],
+        : [decide(check.kind === "answer" ? "Yes" : "Yes, a problem", { resolution: "problem" }), decide("No, it is fine", { resolution: "fine" })],
       check.kind === "prediction" && decideLater(check, card),
       investigate,
     ),
@@ -1227,7 +1400,7 @@ async function showKeys(fresh) {
 
 // --- Plan ------------------------------------------------------------------
 
-const METRICS = { records: "Records", predictions: "Predictions", trainings: "Model trainings", investigations: "Agent investigations", claims: "Claims" };
+const METRICS = { answers: "AI answers", records: "Records", predictions: "Predictions", trainings: "Model trainings", investigations: "Agent investigations", claims: "Claims" };
 
 async function showPlan() {
   const [usage, plans] = await Promise.all([api("GET", "/v1/usage"), api("GET", "/v1/plans")]);
@@ -1322,9 +1495,11 @@ function settingsNav(current) {
 // Name of each page, how to show it, and the menu entry it belongs to.
 const VIEWS = {
   start: ["Start", showStart],
+  answers: [USE_CASES.answers.title, showAnswers],
+  watch: ["Watch your AI", showWatch, "answers"],
+  claims: ["Check against the web", showVerify, "answers"],
   files: [USE_CASES.files.title, showFiles],
   ...Object.fromEntries(["fraud", "lending", "churn"].map((key) => [key, [USE_CASES[key].title, (id) => (id === "new" ? showNewModel(key) : id ? showModel(id) : showUseCase(key))]])),
-  claims: [USE_CASES.claims.title, showVerify],
   models: ["Other models", (id) => (id === "new" ? showNewModel("models") : id ? showModel(id) : showModels()), "start"],
   review: ["Review", showReview],
   monitors: ["Monitors", (id) => (id ? showMonitor(id) : showMonitors())],

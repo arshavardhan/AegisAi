@@ -1,17 +1,51 @@
 # AegisAI Cloud
 
-The multi-tenant service: one dashboard and API for five uses.
+The multi-tenant service: one dashboard and API. Its main use is
+to keep AI systems trustworthy.
 
 | Use | What the customer does | What AegisAI does |
 | --- | --- | --- |
+| AI answers | Sends its chatbot's answers with the documents the AI used | Marks unsupported statements, holds back private data, warns when the AI changes or gets worse |
 | Data pipelines | Uploads a file, or sends records | Finds likely mistakes, derives rules, checks every new record, warns about drift |
 | Fraud and payments | Uploads past payments with known fraud | Trains a model, scores payments, sends doubtful ones to review |
 | Lending and insurance | Uploads past applications with outcomes | The same, plus a comparison between groups such as gender |
 | Customer churn | Uploads past customers | The same |
-| Chatbots and content | Pastes an AI answer | Checks its claims against Google Search, with sources |
+| Claims | Pastes a claim or an AI answer | Checks it against Google Search, with sources |
 
 Customers who already have a model can send its probabilities to a monitor
 instead of training one here.
+
+## Watch an AI system
+
+Create one under AI answers, Watch your AI. Then call this for every answer,
+before your user sees it:
+
+```bash
+curl https://<your address>/v1/monitors/<monitor ID>/answers \
+  -H "Authorization: Bearer $AEGIS_KEY" -H "Content-Type: application/json" \
+  -d '{"items": [{"id": "chat-1", "question": "When is support open?",
+       "answer": "Every day.", "sources": ["Support is open Monday to Friday."]}]}'
+```
+
+| `decision` | Meaning | What to do |
+| --- | --- | --- |
+| `approve` | No problem found | Show the answer |
+| `review` | A statement is doubtful | Show it with a warning, or ask a person |
+| `reject` | Private data, a secret, or very likely wrong | Do not show it |
+| `unchecked` | No sources were sent | Only private data and manipulation were checked |
+
+The check runs on your server in about 10 milliseconds and calls no other AI.
+Card, Aadhaar and PAN numbers, keys and passwords are removed before a flagged
+answer is stored. Without the dashboard, use the library:
+
+```python
+from aegis.answers import check_answer
+
+report = check_answer("Refunds take 30 days.", sources="Refunds take 7 days.")
+print(report.decision, report.sentences[0].reasons)
+```
+
+A check of `/v1/answers/check` stores nothing.
 
 ## How the parts work together
 

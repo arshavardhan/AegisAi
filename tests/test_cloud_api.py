@@ -805,6 +805,84 @@ def test_file_check_and_monitor(client, account):
     assert client.get("/v1/samples/..%2Fapp").status_code == 404
 
 
+ANSWER = {
+    "id": "a1",
+    "question": "When is support open?",
+    "answer": "Support is open on Sundays and gives you a free phone.",
+    "sources": ["Support is open Monday to Friday from 9:00 to 18:00."],
+}
+
+
+def test_answers_are_checked_without_storing_them(client, account):
+    good = {"answer": "Support is open Monday to Friday.", "sources": ANSWER["sources"]}
+    body = {"items": [ANSWER, good, {"answer": "Hello"}]}
+    response = client.post("/v1/answers/check", json=body, headers=account.key())
+    bad, fine, unchecked = response.json()
+    assert bad["decision"] in ("review", "reject") and bad["sentences"][0]["reasons"]
+    assert (fine["decision"], unchecked["decision"]) == ("approve", "unchecked")
+    assert account.used("answers") == 3
+    assert account.call("GET", "/v1/checks").json() == []
+    long = {"items": [{"answer": "a", "sources": ["b" * 2_000_001]}]}
+    assert account.call("POST", "/v1/answers/check", json=long).status_code == 413
+    for wrong in ({"items": []}, {"items": [{"answer": ""}]}, {"items": [good], "strictness": "x"}):
+        assert account.call("POST", "/v1/answers/check", json=wrong).status_code == 422
+
+
+def answer_monitor(account):
+    created = account.call("POST", "/v1/monitors", json={"kind": "answers", "name": "Bot"})
+    assert created.status_code == 201, created.text
+    return f"/v1/monitors/{created.json()['id']}"
+
+
+def test_flagged_answers_wait_for_review_without_private_numbers(account, upstream):
+    url = answer_monitor(account)
+    leak = {"id": "a2", "answer": "The card is 4111 1111 1111 1111.", "question": "Card?"}
+    results = account.call("POST", f"{url}/answers", json={"items": [ANSWER, leak]}).json()
+    assert results[1]["decision"] == "reject"
+    assert account.call("POST", f"{url}/records", json={"items": [{"data": {}}]}).status_code == 409
+
+    second, first = account.call("GET", "/v1/checks?open_only=true").json()
+    assert first["subject"] == "a1" and "Sundays" in " ".join(first["details"]["reasons"])
+    assert first["item"]["sources"] == ANSWER["sources"][0]
+    assert "4111" not in json.dumps(second)
+
+    seen = []
+
+    def gemini(conversation):
+        seen.append(conversation)
+        return [call_tool("submit_finding", assessment="likely_problem", summary="S", evidence=["E"])]
+
+    upstream.gemini = gemini
+    finding = account.call("POST", f"/v1/checks/{first['id']}/investigate")
+    assert finding.status_code == 200, finding.text
+    assert "Monday to Friday" in json.dumps(seen[0])
+    done = account.call("POST", f"/v1/checks/{first['id']}/resolve", json={"resolution": "problem"})
+    assert done.status_code == 204
+
+
+def test_worse_answers_are_noticed_and_reported_once(account, upstream, monkeypatch):
+    public_dns(monkeypatch)
+    account.call("POST", "/v1/alert-channels", json={"kind": "webhook", "url": "https://hooks.example/q"})
+    url = answer_monitor(account)
+    good = {**ANSWER, "answer": "Support is open Monday to Friday."}
+    assert account.call("GET", url).json()["drift"]["waiting_for"] == "history"
+    account.call("POST", f"{url}/answers", json={"items": [good] * 150})
+    for table in ("monitor_hours", "monitor_bins"):
+        run(sql(f"update aegis.{table} set hour = hour - interval '3 days'"))
+    account.call("POST", f"{url}/answers", json={"items": [good] * 120})
+    status = account.call("GET", url).json()
+    assert status["drift"]["status"] == "stable" and not status["quality"]["worse"]
+
+    account.call("POST", f"{url}/answers", json={"items": [ANSWER] * 100})
+    status = account.call("GET", url).json()
+    assert status["drift"]["status"] == "drifted" and status["quality"]["worse"]
+    for _ in range(2):
+        run(sql("update aegis.monitors set drift_checked_at = null"))
+        run_worker(upstream, watch=True)
+    events = [json.loads(r.content)["event"] for r in upstream.calls("93.184.216.34")]
+    assert events.count("quality_dropped") == 1 and "drift_detected" not in events
+
+
 def public_dns(monkeypatch, address="93.184.216.34"):
     async def resolve(host):
         return address

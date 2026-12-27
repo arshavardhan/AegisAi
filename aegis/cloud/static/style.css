@@ -120,12 +120,15 @@ details[open] > summary { margin-bottom: .75rem; }
 .result > :last-child { margin-bottom: 0; }
 .verdict { display: flex; align-items: center; gap: .5rem; margin: 0 0 .25rem; font-weight: 600; color: var(--tone, var(--soft)); }
 .verdict::before { content: ""; flex: none; width: .55rem; height: .55rem; border-radius: 50%; background: currentColor; }
+mark { background: #fbe7c6; color: inherit; border-radius: 3px; padding: .05em .15em; }
 .subject { font-weight: 500; margin-bottom: .5rem; overflow-wrap: anywhere; }
 .sources { margin: 0 0 1rem; padding-left: 1.1rem; }
 .result iframe { width: 100%; height: 4rem; border: 0; }
 .result details:last-of-type { border-bottom: 0; margin: 0; padding-bottom: 0; }
 
 .item { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: .75rem 1.5rem; margin: 0 0 1rem; }
+.item.wide { display: block; }
+.item.wide > div + div { margin-top: .75rem; }
 .item dt { color: var(--soft); font-size: .875rem; }
 .item dd { margin: 0; overflow-wrap: anywhere; }
 .finding { background: var(--wash); border-radius: 6px; padding: 1rem 1.1rem; margin-bottom: 1rem; }

@@ -20,6 +20,7 @@ import asyncpg
 import httpx
 
 from aegis.cloud import db
+from aegis.cloud.answers import monitor_health
 from aegis.cloud.alerts import DeliveryError, deliver
 from aegis.cloud.models import train_job
 from aegis.cloud.profiles import drift_report
@@ -222,9 +223,9 @@ class Worker:
             async with self._pool.acquire() as connection, connection.transaction():
                 monitor = await connection.fetchrow(
                     """
-                    select id, workspace_id, name, drift_status, config -> 'profile' as profile
+                    select id, workspace_id, name, kind, drift_status, config -> 'profile' as profile
                     from aegis.monitors m
-                    where jsonb_typeof(config -> 'profile') = 'object'
+                    where (kind = 'answers' or jsonb_typeof(config -> 'profile') = 'object')
                       and coalesce(drift_checked_at, '-infinity') < now() - interval '15 minutes'
                       and exists (
                           select from aegis.monitor_hours h
@@ -236,16 +237,34 @@ class Worker:
                 )
                 if monitor is None:
                     return
-                report = drift_report(
-                    monitor["profile"],
-                    await db.live_counts(connection, monitor["id"], 24),
-                )
+                worse = False
+                if monitor["kind"] == "answers":
+                    health = await monitor_health(connection, monitor["id"])
+                    report, worse = health["drift"], health["quality"]["worse"]
+                else:
+                    report = drift_report(
+                        monitor["profile"],
+                        await db.live_counts(connection, monitor["id"], 24),
+                    )
+                status = "worse" if worse else report["status"]
                 await connection.execute(
                     "update aegis.monitors set drift_status = $2, drift_checked_at = now() where id = $1",
                     monitor["id"],
-                    report["status"],
+                    status,
                 )
-                if report["status"] == "drifted" and monitor["drift_status"] != "drifted":
+                if worse and monitor["drift_status"] != "worse":
+                    quality = health["quality"]
+                    now = quality["flagged"] / quality["total"]
+                    before = quality["flagged_before"] / quality["total_before"]
+                    await self._queue_alert(
+                        connection,
+                        monitor,
+                        f"{monitor['name']}: the answers got worse",
+                        f"{now:.0%} of the answers in the last day were flagged, "
+                        f"compared with {before:.0%} before.",
+                        {"event": "quality_dropped", "flagged_share": round(now, 4), "flagged_share_before": round(before, 4)},
+                    )
+                elif status == "drifted" and monitor["drift_status"] not in ("drifted", "worse"):
                     fields = [f["name"] for f in report["fields"] if f["drifted"]][:10]
                     await self._queue_alert(
                         connection,

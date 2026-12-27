@@ -14,7 +14,7 @@ from aegis.cloud.errors import ApiError
 from aegis.cloud.settings import CloudSettings
 
 
-METRICS = ("claims", "predictions", "records", "investigations", "trainings")
+METRICS = ("claims", "predictions", "records", "investigations", "trainings", "answers")
 
 
 async def _init_connection(connection: asyncpg.Connection) -> None:
@@ -219,16 +219,19 @@ async def save_monitor_results(
 
 
 async def live_counts(
-    pool: asyncpg.Pool | asyncpg.Connection, monitor_id: uuid.UUID, hours: int
+    pool: asyncpg.Pool | asyncpg.Connection, monitor_id: uuid.UUID, hours: int, until: int = 0
 ) -> dict[tuple[int, int], int]:
+    """Count values per (field, bin) from ``hours`` ago to ``until`` hours ago."""
     rows = await pool.fetch(
         """
         select field, bin, sum(n)::bigint as n
         from aegis.monitor_bins
         where monitor_id = $1 and hour > now() - make_interval(hours => $2)
+          and hour <= now() - make_interval(hours => $3)
         group by field, bin
         """,
         monitor_id,
         hours,
+        until,
     )
     return {(row["field"], row["bin"]): row["n"] for row in rows}

@@ -1,12 +1,42 @@
 # Tests on public data
 
-Measured on 27 December 2026 with version 0.5.0. Models are tested only on
+Measured on 27 December 2026 with versions 0.5.0 and 0.6.0. Models are tested only on
 cases they never saw. Results on your own data will differ.
 
 ```bash
 pip install -e ".[cloud]"
 python benchmarks/real_data.py live      # also: lending, churn, fraud
 ```
+
+## AI answers
+
+[RAGTruth](https://github.com/ParticleMedia/RAGTruth) holds answers of GPT-4, GPT-3.5, Mistral 7B and three
+sizes of Llama 2. People marked every passage that the given sources do not
+support. The model learned from the training part; these are the 2,675 answers
+of the test part, with the "balanced" setting:
+
+| Kind of answer | Have a mistake | Wrong ones flagged | Sent to a person | Mistakes among those that passed |
+| --- | --- | --- | --- | --- |
+| Questions about a text (875) | 18% | 76% | 34% | 7% |
+| Summaries of news (900) | 23% | 43% | 22% | 17% |
+| Descriptions from a data record (900) | 64% | 91% | 85% | 42% |
+
+Of supported sentences with one planted mistake (another number or name, or a
+turned meaning), 86% are flagged, as are 97% of sentences about something else,
+and 19% of the correct ones. The features were improved while looking at these
+results, so expect slightly less on new data.
+
+What it cannot do: it compares words, numbers and names, not meaning. It can
+doubt a correct answer in very different words, and it can miss a "yes" that
+should be a "no". Asking the AI several times and comparing the answers was
+tried too and left out, because it was hardly better than guessing.
+
+**A changed AI.** One model's test answers were the history; 150 answers of
+another model were the last day. The change was noticed in 995 of 1,000 tries.
+With the same model, there was 1 false alarm in 200 tries.
+
+    git clone --depth 1 https://github.com/ParticleMedia/RAGTruth benchmarks/data/RAGTruth
+    python benchmarks/train_answers.py --test
 
 ## Live data
 

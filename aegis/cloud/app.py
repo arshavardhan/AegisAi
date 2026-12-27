@@ -27,6 +27,16 @@ from pydantic import BaseModel, ConfigDict, Field
 from aegis.api.middleware import RequestGuardMiddleware
 from aegis.cloud import db
 from aegis.cloud.agent import Investigator
+from aegis.cloud.answers import (
+    MAX_REQUEST_CHARS,
+    AnswerItem,
+    AnswerMonitorConfig,
+    AnswerResult,
+    flagged_answer,
+    monitor_health,
+    text_length,
+    validate_answers,
+)
 from aegis.cloud.auth import (
     KEY_PREFIX,
     Principal,
@@ -109,9 +119,23 @@ class RecordMonitorCreate(RecordMonitorConfig):
     name: Name
 
 
+class AnswerMonitorCreate(AnswerMonitorConfig):
+    kind: Literal["answers"]
+    name: Name
+
+
 MonitorCreate = Annotated[
-    PredictionMonitorCreate | RecordMonitorCreate, Field(discriminator="kind")
+    PredictionMonitorCreate | RecordMonitorCreate | AnswerMonitorCreate,
+    Field(discriminator="kind"),
 ]
+
+
+class AnswerBatch(Strict):
+    items: list[AnswerItem] = Field(min_length=1)
+
+
+class AnswerCheck(AnswerBatch, AnswerMonitorConfig):
+    pass
 
 
 class PredictionBatch(Strict):
@@ -527,7 +551,33 @@ def create_app(
             )
         return ClaimResponse(claims=results, failed=failed)
 
+    # --- Answers -----------------------------------------------------------
+
+    @app.post("/v1/answers/check", tags=["Answers"])
+    async def check_answers(
+        body: AnswerCheck, caller: Caller, pool: Pool
+    ) -> list[AnswerResult]:
+        """Compare AI answers with their sources. Nothing is stored."""
+        limit_items(body.items)
+        await db.consume(pool, caller.workspace_id, "answers", len(body.items))
+        results, _ = await asyncio.to_thread(
+            validate_answers, {"strictness": body.strictness}, body.items
+        )
+        return results
+
     # --- Monitors ----------------------------------------------------------
+
+    def limit_items(items: list[Any]) -> None:
+        if len(items) > config.max_items_per_request:
+            raise ApiError(
+                413,
+                "too_large",
+                f"Send at most {config.max_items_per_request} items per request.",
+            )
+        if isinstance(items[0], AnswerItem) and text_length(items) > MAX_REQUEST_CHARS:
+            raise ApiError(
+                413, "too_large", f"Send at most {MAX_REQUEST_CHARS:,} characters per request."
+            )
 
     @app.get("/v1/monitors", tags=["Monitors"])
     async def list_monitors(caller: Caller, pool: Pool) -> list[dict[str, Any]]:
@@ -557,7 +607,10 @@ def create_app(
         """Create a monitor. Baseline rows are summarised, not stored."""
         if len(getattr(body, "baseline", None) or []) > 20 * config.max_items_per_request:
             raise ApiError(413, "too_large", "The baseline has too many rows.")
-        compiled = await asyncio.to_thread(compile_config, body)
+        if isinstance(body, AnswerMonitorCreate):
+            compiled = {**body.model_dump(mode="json"), "profile": None}
+        else:
+            compiled = await asyncio.to_thread(compile_config, body)
         for key in ("kind", "name"):
             compiled.pop(key)
         monitor_id = await db.create_monitor(
@@ -584,18 +637,19 @@ def create_app(
             hours,
         )
         profile = monitor["config"]["profile"]
-        drift = (
-            None
-            if profile is None
-            else drift_report(profile, await db.live_counts(pool, monitor_id, hours))
-        )
+        health: dict[str, Any] = {"drift": None}
+        if monitor["kind"] == "answers":
+            health = await monitor_health(pool, monitor_id)
+        elif profile is not None:
+            counts = await db.live_counts(pool, monitor_id, hours)
+            health["drift"] = drift_report(profile, counts)
         return {
             "id": monitor["id"],
             "kind": monitor["kind"],
             "name": monitor["name"],
             "created_at": monitor["created_at"],
             "hours": [dict(row) for row in history],
-            "drift": drift,
+            **health,
         }
 
     @app.delete("/v1/monitors/{monitor_id}", status_code=204, tags=["Monitors"])
@@ -621,12 +675,7 @@ def create_app(
         kind: str,
         items: list[Any],
     ) -> asyncpg.Record:
-        if len(items) > config.max_items_per_request:
-            raise ApiError(
-                413,
-                "too_large",
-                f"Send at most {config.max_items_per_request} items per request.",
-            )
+        limit_items(items)
         monitor = await db.get_monitor(pool, caller.workspace_id, monitor_id)
         if monitor["kind"] != kind:
             raise ApiError(
@@ -670,6 +719,27 @@ def create_app(
                 )
                 for r, item in zip(results, body.items, strict=True)
                 if r.decision != "approve"
+            ],
+        )
+        return results
+
+    @app.post("/v1/monitors/{monitor_id}/answers", tags=["Answers"])
+    async def watch_answers(
+        monitor_id: uuid.UUID, body: AnswerBatch, caller: Caller, pool: Pool
+    ) -> list[AnswerResult]:
+        """Check AI answers, keep the flagged ones for review, and watch for change."""
+        monitor = await prepare_batch(pool, caller, monitor_id, "answers", body.items)
+        results, bins = await run_batch(pool, monitor, validate_answers, body.items)
+        await db.save_monitor_results(
+            pool,
+            monitor,
+            "answer",
+            len(results),
+            bins,
+            [
+                flagged_answer(item, result)
+                for item, result in zip(body.items, results, strict=True)
+                if result.decision in ("review", "reject")
             ],
         )
         return results
@@ -739,7 +809,7 @@ def create_app(
         rows = await pool.fetch(
             """
             select id, name, claims_quota, predictions_quota, records_quota,
-                   investigations_quota, trainings_quota, max_models,
+                   investigations_quota, trainings_quota, answers_quota, max_models,
                    requests_per_minute, max_monitors, price_minor, currency
             from aegis.plans
             where id = 'free' or ($1 and razorpay_plan_id is not null)

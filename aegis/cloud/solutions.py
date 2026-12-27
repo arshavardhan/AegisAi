@@ -465,7 +465,7 @@ def add_solution_routes(
 
     @app.get("/v1/samples/{name}", tags=["Files"])
     async def sample_file(name: str) -> Response:
-        """Synthetic sample data as CSV: lending, fraud, churn or orders."""
+        """Synthetic sample data as CSV: lending, fraud, churn, orders or answers."""
         if name not in SAMPLES:
             raise ApiError(404, "not_found", "Sample not found.")
         rows = await asyncio.to_thread(sample, name)

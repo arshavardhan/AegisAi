@@ -32,7 +32,11 @@ function demoAnswer(method, url, body) {
     const model = demo.models.find((item) => item.options.use_case === body.options.use_case);
     return model && body.rows.length === demo.sizes[model.id] ? [202, { id: model.id }] : fail(ONLY_SAMPLES);
   }
-  if (kind === "monitors" && method === "GET") return id ? [200, demo.monitors.find((monitor) => monitor.id === id)] : [200, demo.monitors.filter((monitor) => monitor.kind === "records")];
+  if (kind === "monitors" && method === "GET") return id ? [200, demo.monitors.find((monitor) => monitor.id === id)] : [200, demo.monitors.filter((monitor) => monitor.kind !== "predictions")];
+  if (path === "/v1/answers/check") {
+    const recorded = body.items.map((item) => demo.answers[body.strictness][item.answer + (item.sources[0] ?? "")]);
+    return recorded.every(Boolean) ? [200, recorded] : fail("This demo only knows the sample answers. Run AegisAI yourself to check your own.");
+  }
   if (path === "/v1/files/check") return body.rows.length === demo.orders.rows ? [200, demo.orders] : fail(ONLY_SAMPLES);
   return fail(ONLY_SAMPLES);
 }
