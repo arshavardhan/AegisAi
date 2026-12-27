@@ -262,7 +262,7 @@ function showVerify() {
             results.append(el("p", {}, "There are no checkable claims in this text."));
           }
         }, example)
-      : el("p", { className: "result" }, "Claim checking is not set up on this server yet."),
+      : el("p", { className: "result" }, config.demo ? "This demo cannot search the web. Run AegisAI with your own Gemini key to check claims." : "Claim checking is not set up on this server yet."),
     el("h2", { hidden: !config.claimsEnabled }, "Result"),
     results,
   );
@@ -958,30 +958,31 @@ function influences(items) {
 function scorer(model) {
   const file = el("input", { type: "file", accept: ".csv,.json", required: true });
   const results = el("div", { className: "answer", "aria-live": "polite" });
+  const score = async (rows) => {
+    const scored = [];
+    for (let i = 0; i < rows.length; i += 500) {
+      scored.push(...(await api("POST", `/v1/models/${model.id}/score`, { items: rows.slice(i, i + 500).map((data, j) => ({ id: `row ${i + j + 1}`, data })) })));
+    }
+    const decided = scored.filter((item) => item.decision === "approve").length;
+    const ranked = scored.map((item, i) => ({ item, row: rows[i] }));
+    const costly = model.options.costly_outcome;
+    if (costly) ranked.sort((a, b) => b.item.risk - a.item.risk);
+    const output = ranked.map(({ item, row }) => ({ ...row, ...(costly && { [`chance of ${costly}`]: item.risk }), prediction: item.prediction, probability: item.confidence, decision: DECISIONS[item.decision], reasons: item.reasons.join("; ") }));
+    results.replaceChildren(...[
+      el("div", { className: "result good" }, el("p", { className: "verdict" }, `${number(decided)} of ${number(scored.length)} decided automatically`), el("p", {}, number(scored.length - decided), " are waiting in ", el("a", { href: "#review" }, "Review"), ".")),
+      costly && el("h3", {}, USE_CASES[model.options.use_case]?.riskiest ?? "Riskiest cases"),
+      costly && table(
+        ["Case", `#Chance of “${costly}”`, "Next step"],
+        ranked.slice(0, 10).map(({ item, row }) => [caseLabel(item.id, row, model.report.ignored_columns), percent(item.risk), item.decision === "approve" ? `Treat as “${item.prediction}”` : "A person decides"]),
+      ),
+      el("p", {}, el("button", { type: "button", className: "quiet", onclick: () => downloadCsv("scored.csv", output) }, costly ? "Download all, riskiest first" : "Download results")),
+    ].filter(Boolean));
+  };
+  const trySample = el("button", { type: "button", className: "quiet", hidden: !config.demo, onclick: () => busy(trySample, "Scoring", async () => score(await loadSample(`${model.options.use_case}-new`))) }, "Try with new sample cases");
   return el(
     "div",
     {},
-    form(field("New cases (CSV or JSON)", file, "Same columns as your past cases. The outcome column is not needed."), "Score file", "Scoring", async () => {
-      const rows = await readRows(file.files[0]);
-      const scored = [];
-      for (let i = 0; i < rows.length; i += 500) {
-        scored.push(...(await api("POST", `/v1/models/${model.id}/score`, { items: rows.slice(i, i + 500).map((data, j) => ({ id: `row ${i + j + 1}`, data })) })));
-      }
-      const decided = scored.filter((item) => item.decision === "approve").length;
-      const ranked = scored.map((item, i) => ({ item, row: rows[i] }));
-      const costly = model.options.costly_outcome;
-      if (costly) ranked.sort((a, b) => b.item.risk - a.item.risk);
-      const output = ranked.map(({ item, row }) => ({ ...row, ...(costly && { [`chance of ${costly}`]: item.risk }), prediction: item.prediction, probability: item.confidence, decision: DECISIONS[item.decision], reasons: item.reasons.join("; ") }));
-      results.replaceChildren(...[
-        el("div", { className: "result good" }, el("p", { className: "verdict" }, `${number(decided)} of ${number(scored.length)} decided automatically`), el("p", {}, number(scored.length - decided), " are waiting in ", el("a", { href: "#review" }, "Review"), ".")),
-        costly && el("h3", {}, USE_CASES[model.options.use_case]?.riskiest ?? "Riskiest cases"),
-        costly && table(
-          ["Case", `#Chance of “${costly}”`, "Next step"],
-          ranked.slice(0, 10).map(({ item, row }) => [caseLabel(item.id, row, model.report.ignored_columns), percent(item.risk), item.decision === "approve" ? `Treat as “${item.prediction}”` : "A person decides"]),
-        ),
-        el("p", {}, el("button", { type: "button", className: "quiet", onclick: () => downloadCsv("scored.csv", output) }, costly ? "Download all, riskiest first" : "Download results")),
-      ].filter(Boolean));
-    }),
+    form(field("New cases (CSV or JSON)", file, "Same columns as your past cases. The outcome column is not needed."), "Score file", "Scoring", async () => score(await readRows(file.files[0])), trySample),
     results,
   );
 }
@@ -1341,7 +1342,7 @@ async function route() {
   const view = allowed ? name : "start";
   document.getElementById("nav").replaceChildren(
     ...Object.entries(VIEWS)
-      .filter(([, [, , parent]]) => !parent)
+      .filter(([key, [, , parent]]) => !parent && !(config.demo && key === "plan"))
       .map(([key, [label]]) => el("a", { href: `#${key}`, "aria-current": key === (VIEWS[view][2] ?? view) ? "page" : null }, label)),
   );
   document.title = `${VIEWS[view][0]} | AegisAI`;

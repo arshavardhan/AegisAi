@@ -108,8 +108,8 @@ def fraud() -> None:
     print(f"  genuine payments blocked: {is_blocked[~is_fraud].sum()}")
 
 
-def live() -> None:
-    """Learn two normal years of markets, then check every day since."""
+def market_days() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return the days of the two previous years, and those of this year."""
     rates = load("rates", fresh=True)
     rates.columns = ["date", "country", "rate"]
     table = rates.pivot_table(index="date", columns="country", values="rate")
@@ -123,6 +123,12 @@ def live() -> None:
     last_year = int(days.index[-1][:4])
     history = days[f"{last_year - 2}-01-01" : f"{last_year - 1}-12-31"]
     current = days[f"{last_year}-01-01" :]
+    return history, current
+
+
+def live() -> None:
+    """Learn two normal years of markets, then check every day since."""
+    history, current = market_days()
     profile = build_profile(records(history))
     flagged = [
         (day, result.reasons)
